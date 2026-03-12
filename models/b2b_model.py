@@ -13,6 +13,10 @@ from torch import nn
 from util.network_group import NetworkGroup
 from util.iter_calculator import IterCalculator
 from models.modules.diffusion_utils import rearrange_5dto4d_bf, rearrange_4dto5d_bf
+from models.modules.perceptual_dino import (
+    DINOPerceptualLoss,
+    SUPPORTED_DINO_MODELS,
+)
 
 from util.mask_generation import random_edge_mask
 
@@ -305,7 +309,7 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             type=str,
             nargs="*",
             default=[""],
-            choices=["", "LPIPS", "DISTS"],
+            choices=["", "LPIPS", "DISTS", "DINO"],
             help="Optional perceptual losses",
         )
 
@@ -313,7 +317,7 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             "--alg_b2b_lambda_perceptual",
             type=float,
             default=1.0,
-            help="Weight for perceptual loss",
+            help="Weight for LPIPS, DISTS, and DINO perceptual losses",
         )
 
         parser.add_argument(
@@ -330,6 +334,21 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             nargs="*",
             default=[0.229, 0.224, 0.225],
             help="Std normalization for DISTS",
+        )
+
+        parser.add_argument(
+            "--alg_b2b_dino_model",
+            type=str,
+            default="dinov2_vitb14_reg",
+            choices=list(SUPPORTED_DINO_MODELS.keys()),
+            help="Frozen DINO backbone used for DINO perceptual loss",
+        )
+
+        parser.add_argument(
+            "--alg_b2b_dino_resize_resolution",
+            type=int,
+            default=224,
+            help="Resize resolution for DINO perceptual loss",
         )
 
         # -------------------------
@@ -667,6 +686,9 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                     "--alg_b2b_lora_target_modules must contain at least one module"
                 )
 
+        if getattr(opt, "alg_b2b_dino_resize_resolution", 224) <= 0:
+            raise ValueError("--alg_b2b_dino_resize_resolution must be > 0")
+
         opt.alg_b2b_denoise_timesteps = steps
         return opt
 
@@ -817,6 +839,18 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
         if "DISTS" in self.opt.alg_b2b_perceptual_loss:
             self.criterionDISTS = DISTS(
                 mean=self.opt.alg_b2b_dists_mean, std=self.opt.alg_b2b_dists_std
+            ).to(self.device)
+        if "DINO" in self.opt.alg_b2b_perceptual_loss:
+            output_nc = getattr(
+                self.opt, "model_output_nc", getattr(self.opt, "output_nc", 3)
+            )
+            if output_nc != 3:
+                raise ValueError(
+                    "alg_b2b_perceptual_loss=DINO requires model_output_nc == 3"
+                )
+            self.criterionDINO = DINOPerceptualLoss(
+                model=self.opt.alg_b2b_dino_model,
+                resize_resolution=self.opt.alg_b2b_dino_resize_resolution,
             ).to(self.device)
         self._init_refiner_training()
         self.iter_calculator_init()
@@ -1666,6 +1700,7 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
 
         self.loss_G_perceptual_lpips = torch.zeros(size=(), device=y_0.device)
         self.loss_G_perceptual_dists = torch.zeros(size=(), device=y_0.device)
+        self.loss_G_perceptual_dino = torch.zeros(size=(), device=y_0.device)
         self.loss_G_perceptual = torch.zeros(size=(), device=y_0.device)
         self.loss_G_ref_copy = torch.zeros(size=(), device=y_0.device)
 
@@ -1681,11 +1716,14 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             (
                 self.loss_G_perceptual_lpips,
                 self.loss_G_perceptual_dists,
+                self.loss_G_perceptual_dino,
             ) = self._compute_perceptual_losses(
                 target_for_perceptual, pred_for_perceptual
             )
             self.loss_G_perceptual = self.opt.alg_b2b_lambda_perceptual * (
-                self.loss_G_perceptual_lpips + self.loss_G_perceptual_dists
+                self.loss_G_perceptual_lpips
+                + self.loss_G_perceptual_dists
+                + self.loss_G_perceptual_dino
             )
             self.loss_G_tot += self.loss_G_perceptual
 
@@ -1727,6 +1765,7 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
 
         lpips_loss = torch.zeros(size=(), device=target.device)
         dists_loss = torch.zeros(size=(), device=target.device)
+        dino_loss = torch.zeros(size=(), device=target.device)
 
         if "LPIPS" in self.opt.alg_b2b_perceptual_loss:
             lpips_loss = self._perceptual_loss_by_channel(
@@ -1736,8 +1775,10 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             dists_loss = self._perceptual_loss_by_channel(
                 self.criterionDISTS, target, pred
             )
+        if "DINO" in self.opt.alg_b2b_perceptual_loss:
+            dino_loss = self.criterionDINO(target, pred)
 
-        return lpips_loss, dists_loss
+        return lpips_loss, dists_loss, dino_loss
 
     def _perceptual_loss_by_channel(self, criterion, target, pred):
         if pred.size(1) > 3:
