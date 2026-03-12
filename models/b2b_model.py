@@ -745,19 +745,16 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
         self.model_names_export = ["G_A"]
 
         G_models = ["G_A"]
-        G_parameters = self._iter_trainable_generator_parameters()
+        G_parameters = self._get_named_trainable_generator_parameters()
 
         # Define optimizer
         if opt.isTrain:
-            self.optimizer_G = opt.optim(
-                opt,
+            optimizer_G_names = self.register_optimizer(
+                "optimizer_G",
                 G_parameters,
                 lr=opt.train_G_lr,
                 betas=(opt.train_beta1, opt.train_beta2),
-                weight_decay=opt.train_optim_weight_decay,
-                eps=opt.train_optim_eps,
             )
-            self.optimizers.append(self.optimizer_G)
 
         # Define loss functions
         losses_G = ["G_tot"]
@@ -800,7 +797,7 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             forward_functions=[],
             backward_functions=["compute_b2b_loss"],
             loss_names_list=["loss_names_G"],
-            optimizer=["optimizer_G"],
+            optimizer=optimizer_G_names if opt.isTrain else [],
             loss_backward=losses_backward,
             networks_to_ema=G_models,
         )
@@ -885,6 +882,14 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
         if self._should_apply_b2b_lora():
             self._set_b2b_lora_trainability(self.netG_A)
         params = [param for param in self.netG_A.parameters() if param.requires_grad]
+        if not params:
+            raise RuntimeError("No trainable B2B generator parameters found")
+        return params
+
+    def _get_named_trainable_generator_parameters(self):
+        if self._should_apply_b2b_lora():
+            self._set_b2b_lora_trainability(self.netG_A)
+        params = self.get_named_parameters(("G_A", self.netG_A))
         if not params:
             raise RuntimeError("No trainable B2B generator parameters found")
         return params
