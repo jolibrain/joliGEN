@@ -175,7 +175,7 @@ class B2BRefinerTrainingMixin:
         self.refiner_optimizer_steps = 0
         self.refiner_resume_batch = 0
         self._refiner_resume_rng = None
-        for name in ("criterionLPIPS", "criterionDISTS"):
+        for name in ("criterionLPIPS", "criterionDISTS", "criterionDINO"):
             if hasattr(self, name):
                 getattr(self, name).requires_grad_(False).eval()
 
@@ -286,11 +286,13 @@ class B2BRefinerTrainingMixin:
             frame_mask = mask.reshape(-1, 1, *pred.shape[-2:])
             valid = (output["t"].flatten() >= 0.3) & (frame_mask.flatten(1).sum(1) > 0)
             if valid.any():
-                lpips, dists = self._compute_perceptual_losses(
+                lpips, dists, dino = self._compute_perceptual_losses(
                     truth[valid] * frame_mask[valid],
                     image[valid] * frame_mask[valid],
                 )
-                loss = loss + self.opt.alg_b2b_lambda_perceptual * (lpips + dists)
+                loss = loss + self.opt.alg_b2b_lambda_perceptual * (
+                    lpips + dists + dino
+                )
         return loss
 
     def _refiner_disc_batch(self, output):
