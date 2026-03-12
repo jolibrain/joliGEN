@@ -148,15 +148,14 @@ class B2BRefinerTrainingMixin:
             self.device
         )
         self.model_names.append("D_refiner")
-        self.optimizer_D_refiner = self.opt.optim(
-            self.opt,
-            self.netD_refiner.parameters(),
+        self.register_optimizer(
+            "optimizer_D_refiner",
+            self.get_named_parameters(("D_refiner", self.netD_refiner)),
             lr=self.opt.train_D_lr,
             betas=(self.opt.train_beta1, self.opt.train_beta2),
             weight_decay=self.opt.train_optim_weight_decay,
             eps=self.opt.train_optim_eps,
         )
-        self.optimizers.append(self.optimizer_D_refiner)
         self._refiner_adversarial_loss_name = (
             "G_refiner_adv"
             if getattr(self.opt, "alg_b2b_convrefiner_gan_schedule", "near_clean")
