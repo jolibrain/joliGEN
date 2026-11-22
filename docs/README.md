@@ -8,6 +8,7 @@
 + [Models and Options](options.md)
 + [Camera and Detail Augmentation](camera_detail_augmentation.md)
 + [B2B ConvRefiner Finetuning](convrefiner.md)
++ [B2B video fine-tuning with U-JiT detail blocks](b2b_ujit.md)
 + [Project Source Overview](overview.md)
 
 ## Datasets

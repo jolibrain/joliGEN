@@ -101,7 +101,9 @@ def load_model(
     if opt.model_type in ["cm", "cm_gan"]:
         opt.alg_palette_sampling_method = sampling_method
         opt.alg_diffusion_cond_embed_dim = 256
-    model = diffusion_networks.define_G(**vars(opt))
+    model = diffusion_networks.define_G(
+        opt=opt if getattr(opt, "G_vit_vid_ujit_detail", False) else None, **vars(opt)
+    )
     model.eval()
 
     # handle old models

@@ -201,7 +201,7 @@ class Attention(nn.Module):
         self.proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
 
-    def forward(self, x, rope):
+    def forward(self, x, rope, window_mask=None):
         B, N, C = x.shape
         qkv = (
             self.qkv(x)
@@ -220,9 +220,13 @@ class Attention(nn.Module):
         q = rope(q)
         k = rope(k)
 
-        x = scaled_dot_product_attention(
-            q, k, v, dropout_p=self.attn_drop.p if self.training else 0.0
-        )
+        dropout = self.attn_drop.p if self.training else 0.0
+        if window_mask is None:
+            x = scaled_dot_product_attention(q, k, v, dropout_p=dropout)
+        else:
+            x = F.scaled_dot_product_attention(
+                q, k, v, attn_mask=window_mask, dropout_p=dropout
+            )
 
         x = x.transpose(1, 2).reshape(B, N, C)
 
@@ -267,12 +271,12 @@ class JiTBlock(nn.Module):
             nn.SiLU(), nn.Linear(hidden_size, 6 * hidden_size, bias=True)
         )
 
-    def forward(self, x, c, feat_rope=None):
+    def forward(self, x, c, feat_rope=None, window_mask=None):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (
             self.adaLN_modulation(c).chunk(6, dim=-1)
         )
         x = x + gate_msa.unsqueeze(1) * self.attn(
-            modulate(self.norm1(x), shift_msa, scale_msa), rope=feat_rope
+            modulate(self.norm1(x), shift_msa, scale_msa), feat_rope, window_mask
         )
         x = x + gate_mlp.unsqueeze(1) * self.mlp(
             modulate(self.norm2(x), shift_mlp, scale_mlp)
@@ -792,6 +796,7 @@ class JiTViD(nn.Module):
         self.num_register_tokens = num_register_tokens
         self.num_classes = num_classes
         self.max_frames = max_frames
+        self.detail = None
         self.motion_every = motion_every
         self.mask_size_conditioning = mask_size_conditioning
         self.mask_prediction = mask_prediction
@@ -1308,7 +1313,8 @@ class JiTViD(nn.Module):
         Wp = W // self.patch_size
 
         x = rearrange(x, "b f c h w -> (b f) c h w")
-        x = self.x_embedder(x) + self.pos_embed
+        frames = x
+        x = self.x_embedder(frames) + self.pos_embed
 
         t = t.reshape(-1)
         if t.shape[0] == B:
@@ -1344,6 +1350,10 @@ class JiTViD(nn.Module):
         object_ref_tokens = self._object_reference_tokens(
             B, F, object_refs, x.device, x.dtype
         )
+
+        if self.detail is not None:
+            residual, fine = self.detail.encode(frames, c)
+            x = x + residual
 
         inserted_registers = False
         inserted_global_context = False
@@ -1412,6 +1422,12 @@ class JiTViD(nn.Module):
         features = x
         x = self.final_layer(features, c)
         output = self.unpatchify(x, self.patch_size, B=B, F=F)
+
+        if self.detail is not None:
+            correction = self.detail.decode(features, fine, c)
+            output = output + self.unpatchify(
+                correction, self.detail.patch_size, B=B, F=F
+            )
 
         if self.mask_final_layer is not None:
             mask_logits = self.mask_final_layer(features, c)

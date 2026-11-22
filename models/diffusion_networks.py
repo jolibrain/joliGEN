@@ -18,6 +18,7 @@ from .modules.b2b_generator import B2BGenerator
 from .modules.unet_generator_attn.unet_generator_attn_vid import UNetVid
 from .modules.vit.vit import JiT, JiT_VARIANT_CONFIGS
 from .modules.vit.vit_vid import JiTViD, JiTVid_VARIANT_CONFIGS
+from .modules.vit.ujit_detail import JiTViDDetail
 from util.b2b_context import b2b_global_context_mode_from_opt
 
 
@@ -98,6 +99,12 @@ def define_G(
     """
     net = None
     norm_layer = get_norm_layer(norm_type=G_norm)
+
+    if getattr(opt, "G_vit_vid_ujit_detail", False) and (model_type, G_netG) != (
+        "b2b",
+        "vit_vid",
+    ):
+        raise ValueError("U-JiT detail requires B2B with G_netG=vit_vid")
 
     if model_type == "palette":
         in_channel = model_input_nc + model_output_nc
@@ -331,7 +338,10 @@ def define_G(
             opt, "alg_diffusion_cond_embed_dim", cfg.get("hidden_size", 768)
         )
         global_context_mode = b2b_global_context_mode_from_opt(opt)
-        model = JiTViD(
+        video_model = (
+            JiTViDDetail if getattr(opt, "G_vit_vid_ujit_detail", False) else JiTViD
+        )
+        model = video_model(
             input_size=data_crop_size,
             in_channels=in_channel,
             out_channels=model_output_nc,

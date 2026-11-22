@@ -90,7 +90,9 @@ def load_model(
         ):
             opt.alg_diffusion_cond_embed = opt.alg_diffusion_cond_image_creation
 
-    model = diffusion_networks.define_G(**vars(opt))
+    model = diffusion_networks.define_G(
+        opt=opt if getattr(opt, "G_vit_vid_ujit_detail", False) else None, **vars(opt)
+    )
     model.eval()
 
     # handle old models

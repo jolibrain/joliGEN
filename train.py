@@ -150,6 +150,14 @@ def train_gpu(rank, world_size, opt, trainset, trainset_temporal):
 
     trainset_size = len(trainset)  # get the number of images in the trainset.
 
+    if getattr(opt, "G_vit_vid_ujit_detail", False):
+        batches = min(
+            len(dataloader.dataloader),
+            (len(dataloader) + opt.train_batch_size - 1) // opt.train_batch_size,
+        )
+        epochs = opt.train_n_epochs + opt.train_n_epochs_decay
+        opt.ujit_warmup_updates = (batches * epochs // opt.train_iter_size + 9) // 10
+
     if rank == 0:
         if (
             opt.train_compute_metrics_test

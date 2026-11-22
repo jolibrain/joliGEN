@@ -446,6 +446,17 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
     @staticmethod
     def after_parse(opt):
         validate_refiner_options(opt)
+        if getattr(opt, "G_vit_vid_ujit_detail", False):
+            if getattr(opt, "alg_b2b_lora", False) or getattr(
+                opt, "alg_b2b_convrefiner_finetune", False
+            ):
+                raise ValueError(
+                    "The U-JiT fine-tuning schedule trains full weights and requires LoRA and ConvRefiner fine-tuning disabled"
+                )
+            if getattr(opt, "train_finetune", False):
+                raise ValueError(
+                    "U-JiT requires strict checkpoint loading. Disable train_finetune and use the converted checkpoint."
+                )
         steps = getattr(opt, "alg_b2b_denoise_timesteps", [50])
         if isinstance(steps, int):
             steps = [steps]
@@ -749,6 +760,16 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
 
         # Define optimizer
         if opt.isTrain:
+            if getattr(opt, "G_vit_vid_ujit_detail", False):
+                detail = self.netG_A.b2b_model.detail
+                detail_params = set(detail.parameters())
+                G_parameters = [
+                    {"params": list(detail.parameters())},
+                    {
+                        "params": [p for p in G_parameters if p not in detail_params],
+                        "lr": opt.train_G_lr * 0.1,
+                    },
+                ]
             self.optimizer_G = opt.optim(
                 opt,
                 G_parameters,
@@ -757,6 +778,9 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                 weight_decay=opt.train_optim_weight_decay,
                 eps=opt.train_optim_eps,
             )
+            if getattr(opt, "G_vit_vid_ujit_detail", False):
+                self.optimizer_G.register_step_pre_hook(self._warmup_detail)
+                self.optimizer_G.register_step_post_hook(self._count_detail_update)
             self.optimizers.append(self.optimizer_G)
 
         # Define loss functions
@@ -823,6 +847,17 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             ).to(self.device)
         self._init_refiner_training()
         self.iter_calculator_init()
+
+    def _warmup_detail(self, optimizer, args, kwargs):
+        detail = self._unwrap_net(self.netG_A).b2b_model.detail
+        if detail.training_updates.item() < self.opt.ujit_warmup_updates:
+            # Discard after DDP reduction and accumulation. Optimizers skip both
+            # momentum and weight decay for parameters without a gradient.
+            for parameter in optimizer.param_groups[1]["params"]:
+                parameter.grad = None
+
+    def _count_detail_update(self, optimizer, args, kwargs):
+        self._unwrap_net(self.netG_A).b2b_model.detail.training_updates.add_(1)
 
     def _should_apply_b2b_lora(self):
         return bool(getattr(self.opt, "alg_b2b_lora", False)) and bool(
@@ -1007,6 +1042,25 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                     torch.save(self._merged_b2b_lora_state_dict(net_ema), ema_save_path)
 
     def load_networks(self, epoch, load_dir=None):
+        if getattr(self.opt, "G_vit_vid_ujit_detail", False):
+            directory = load_dir or self.save_dir
+            path = os.path.join(directory, f"{epoch}_net_G_A.pth")
+            ema = os.path.join(directory, f"{epoch}_net_G_A_ema.pth")
+            if not self.isTrain and self.opt.train_G_ema and os.path.isfile(ema):
+                path = ema
+            state = torch.load(path, map_location="cpu", weights_only=True)
+            self._unwrap_net(self.netG_A).load_state_dict(
+                state.get("_ema", state), strict=True
+            )
+            if self.isTrain and self.opt.train_G_ema:
+                self.netG_A_ema = copy.deepcopy(self._unwrap_net(self.netG_A)).eval()
+                if self.opt.train_continue and os.path.isfile(ema):
+                    ema_state = torch.load(ema, map_location="cpu", weights_only=True)
+                    self.netG_A_ema.load_state_dict(
+                        ema_state.get("_ema", ema_state), strict=True
+                    )
+            print(f"Loaded complete U-JiT checkpoint {path}")
+            return
         if not self._should_apply_b2b_lora():
             strict_option = self.opt.model_load_no_strictness
             if self.opt.alg_b2b_mask_prediction:

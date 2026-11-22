@@ -468,6 +468,12 @@ class CommonOptions(BaseOptions):
             ),
         )
 
+        parser.add_argument(
+            "--G_vit_vid_ujit_detail",
+            action="store_true",
+            help="Enable the multiscale U-JiT detail path for B2B vit_vid.",
+        )
+
         # discriminator
         parser.add_argument(
             "--D_ndf",
