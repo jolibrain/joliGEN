@@ -150,14 +150,21 @@ def build_optimizer_bundle(
         raise ValueError("torch.optim.Muon is not available in this PyTorch build.")
 
     muon_named_params, aux_params = _split_muon_parameters(named_params)
+    muon_params = [param for _, param in muon_named_params]
+    print(
+        "Muon params:",
+        sum(param.numel() for param in muon_params),
+        "/ AdamW fallback params:",
+        sum(param.numel() for param in aux_params),
+    )
     optimizer_bundle = []
 
-    if muon_named_params:
+    if muon_params:
         optimizer_bundle.append(
             (
                 base_name,
                 torch.optim.Muon(
-                    muon_named_params,
+                    muon_params,
                     lr=lr,
                     weight_decay=weight_decay,
                     momentum=betas[0],
