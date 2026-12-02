@@ -42,7 +42,8 @@ from util.image_pool import ImagePool
 # Iter Calculator
 from util.iter_calculator import IterCalculator
 from util.network_group import NetworkGroup
-from util.optimizer_factory import build_named_parameters
+import inspect
+from util.optimizer_factory import _uses_parameter_groups, build_named_parameters
 from util.util import delete_flop_param, save_image, tensor2im, MAX_INT
 
 from . import base_networks, semantic_networks
@@ -1256,15 +1257,36 @@ class BaseModel(ABC):
         if eps is None:
             eps = self.opt.train_optim_eps
 
-        optimizer_bundle = self.opt.optim(
-            self.opt,
-            params,
-            lr=lr,
-            betas=betas,
-            weight_decay=weight_decay,
-            eps=eps,
-            optimizer_name=optimizer_name,
-        )
+        if "optimizer_name" in inspect.signature(self.opt.optim).parameters:
+            optimizer_bundle = self.opt.optim(
+                self.opt,
+                params,
+                lr=lr,
+                betas=betas,
+                weight_decay=weight_decay,
+                eps=eps,
+                optimizer_name=optimizer_name,
+            )
+        else:
+            if _uses_parameter_groups(params):
+                raw_params = params
+            else:
+                raw_params = [
+                    param for _, param in build_named_parameters(("", params))
+                ]
+            optimizer_bundle = [
+                (
+                    optimizer_name,
+                    self.opt.optim(
+                        self.opt,
+                        raw_params,
+                        lr=lr,
+                        betas=betas,
+                        weight_decay=weight_decay,
+                        eps=eps,
+                    ),
+                )
+            ]
 
         optimizer_names = []
         for bundle_name, optimizer in optimizer_bundle:
