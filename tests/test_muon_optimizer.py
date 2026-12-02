@@ -21,7 +21,7 @@ def test_muon_optimizer_bundle_splits_parameters():
         train_optim="muon",
         train_muon_nesterov=True,
         train_muon_ns_steps=5,
-        train_muon_adjust_lr_fn="original",
+        train_muon_adjust_lr_fn="match_rms_adamw",
     )
 
     named_params = build_named_parameters(("toy", net))
@@ -79,3 +79,14 @@ def test_non_muon_optimizer_preserves_parameter_groups():
     assert len(optimizer.param_groups) == 2
     assert optimizer.param_groups[0]["lr"] == 1e-3
     assert optimizer.param_groups[1]["lr"] == 2e-3
+
+
+def test_train_options_muon_adjust_lr_fn_defaults_to_match_rms_adamw():
+    from options.train_options import TrainOptions
+
+    opt = TrainOptions().parse_json(
+        {"dataroot": "/tmp", "checkpoints_dir": "/tmp", "gpu_ids": "-1"},
+        save_config=False,
+        set_device=False,
+    )
+    assert opt.train_muon_adjust_lr_fn == "match_rms_adamw"

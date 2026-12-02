@@ -229,7 +229,7 @@ class TrainOptions(CommonOptions):
         parser.add_argument(
             "--train_muon_adjust_lr_fn",
             type=str,
-            default="original",
+            default="match_rms_adamw",
             choices=["original", "match_rms_adamw"],
             help="learning-rate adjustment mode for Muon",
         )
