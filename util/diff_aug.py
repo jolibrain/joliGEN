@@ -87,7 +87,16 @@ class DiffAugment:
         self.detail_strength = self._validate_strength(
             "detail_strength", detail_strength
         )
-        self.policy_names = [name.strip() for name in policy.split(",") if name.strip()]
+        if policy.strip():
+            raw_policy_names = [name.strip() for name in policy.split(",")]
+            if any(not name for name in raw_policy_names):
+                raise ValueError(
+                    f"Malformed DiffAug policy '{policy}': empty entry around comma. "
+                    "Separate policies with commas and no spaces (e.g. 'camera_color,detail,wild')."
+                )
+            self.policy_names = raw_policy_names
+        else:
+            self.policy_names = []
         invalid = [
             name for name in self.policy_names if name not in self.SUPPORTED_POLICIES
         ]

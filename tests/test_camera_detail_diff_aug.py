@@ -299,3 +299,10 @@ def test_pre_crop_camera_options_reject_invalid_combinations(overrides, message)
             save_config=False,
             set_device=False,
         )
+
+
+def test_diff_augment_rejects_trailing_or_empty_comma_policy():
+    with pytest.raises(ValueError, match="Malformed DiffAug policy"):
+        DiffAugment("camera_color,", p=0.5)
+    with pytest.raises(ValueError, match="Malformed DiffAug policy"):
+        DiffAugment("camera_color,,detail", p=0.5)

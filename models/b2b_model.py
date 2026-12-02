@@ -1288,11 +1288,6 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
 
                     # replace y_t frame by GT for selected samples
                     gt_image_mix[sel, idx[use_gt]] = self.gt_image[sel, idx[use_gt]]
-                    if not self.opt.alg_b2b_mask_prediction:
-                        gt_image_mix = self._degrade_b2b_reference_frames(
-                            gt_image_mix, use_gt, idx
-                        )
-                    self.y_t = gt_image_mix
 
                     # mask: keep that GT frame clean (0), diffuse the rest (1)
                     mask_ar = torch.ones((B, T, 1, 1, 1), device=self.device)
@@ -1303,6 +1298,17 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                         self._set_b2b_reference_conditioning(sel)
                         self.mandatory_mask = self.mandatory_mask * mask_ar
                         self.mask_loss_valid[sel, 0] = False
+                        gt_image_mix = self._degrade_b2b_reference_frames(
+                            gt_image_mix,
+                            use_gt,
+                            idx,
+                            degrade_mask=self.conditioning_mask,
+                        )
+                    else:
+                        gt_image_mix = self._degrade_b2b_reference_frames(
+                            gt_image_mix, use_gt, idx
+                        )
+                    self.y_t = gt_image_mix
 
                 # else: nobody selected -> do nothing
         self._apply_b2b_diff_augment()
@@ -1512,7 +1518,7 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             f"got {tuple(value.shape)}"
         )
 
-    def _degrade_b2b_reference_frames(self, y_t, use_gt, ref_idx):
+    def _degrade_b2b_reference_frames(self, y_t, use_gt, ref_idx, degrade_mask=None):
         prob = getattr(self.opt, "alg_b2b_ref_degrade_prob", 0.0)
         std = getattr(self.opt, "alg_b2b_ref_degrade_noise_std", 0.05)
         if prob <= 0.0 or std <= 0.0 or use_gt is None or ref_idx is None:
@@ -1526,8 +1532,15 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
         batch_idx = torch.arange(y_t.shape[0], device=y_t.device)
         sel = batch_idx[degrade]
         frame_idx = ref_idx[degrade]
-        noisy_ref = y_t[sel, frame_idx] + torch.randn_like(y_t[sel, frame_idx]) * std
-        y_t[sel, frame_idx] = noisy_ref.clamp(-1.0, 1.0)
+        ref_frames = y_t[sel, frame_idx]
+        noisy_ref = (ref_frames + torch.randn_like(ref_frames) * std).clamp(-1.0, 1.0)
+        if degrade_mask is not None:
+            region = (degrade_mask[sel, frame_idx] > 0).to(device=ref_frames.device)
+            if region.ndim == ref_frames.ndim - 1:
+                region = region.unsqueeze(1)
+            y_t[sel, frame_idx] = torch.where(region, noisy_ref, ref_frames)
+        else:
+            y_t[sel, frame_idx] = noisy_ref
         return y_t
 
     def _b2b_reference_copy_loss(self, raw_x_pred, target, use_gt, ref_idx):
