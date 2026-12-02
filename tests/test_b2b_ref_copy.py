@@ -165,3 +165,84 @@ def test_compute_b2b_loss_keeps_raw_copy_path_disabled_by_default():
     assert not model.netG_A.calls[0]["return_x_pred"]
     assert not model.netG_A.calls[0]["return_raw_x_pred"]
     assert torch.isclose(model.loss_G_tot, torch.tensor(0.0))
+
+
+def test_reference_frame_degradation_respects_degrade_mask():
+    model = B2BModel.__new__(B2BModel)
+    model.opt = SimpleNamespace(
+        alg_b2b_ref_degrade_prob=1.0,
+        alg_b2b_ref_degrade_noise_std=0.5,
+    )
+    y_t = torch.zeros(2, 2, 3, 6, 6)
+    use_gt = torch.tensor([True, False])
+    ref_idx = torch.tensor([0, 0])
+    degrade_mask = torch.zeros(2, 2, 1, 6, 6)
+    degrade_mask[0, 0, 0, 2:4, 2:4] = 2.0
+
+    torch.manual_seed(0)
+    degraded = model._degrade_b2b_reference_frames(
+        y_t, use_gt, ref_idx, degrade_mask=degrade_mask
+    )
+
+    inside = degraded[0, 0, :, 2:4, 2:4]
+    outside_mask = torch.ones((6, 6), dtype=torch.bool)
+    outside_mask[2:4, 2:4] = False
+
+    assert not torch.equal(inside, y_t[0, 0, :, 2:4, 2:4])
+    assert torch.equal(degraded[0, 0][:, outside_mask], y_t[0, 0][:, outside_mask])
+    assert torch.equal(degraded[0, 1], y_t[0, 1])
+    assert torch.equal(degraded[1], y_t[1])
+
+
+def test_smartbrush_set_input_degrades_only_reference_conditioning_region():
+    model = B2BModel.__new__(B2BModel)
+    model.device = torch.device("cpu")
+    model.task = "inpainting"
+    model.num_classes = 0
+    model.opt = SimpleNamespace(
+        isTrain=True,
+        G_netG="vit_vid",
+        alg_diffusion_cond_image_creation="y_t",
+        alg_b2b_autoregressive=True,
+        alg_b2b_use_gt_prob=1.0,
+        alg_b2b_ref_degrade_prob=1.0,
+        alg_b2b_ref_degrade_noise_std=0.25,
+        alg_b2b_mask_prediction=True,
+        alg_b2b_mask_as_channel=True,
+        alg_b2b_reference_mask_precision_probs=[1.0, 0.0],
+        alg_b2b_global_context_mode="none",
+        alg_b2b_global_context_conditioning=False,
+        alg_b2b_temporal_frame_step_conditioning=False,
+        data_online_creation_mask_dilate_ratio_max=0.25,
+        data_online_creation_mask_bbox_margin_ratio_max=0.5,
+    )
+
+    gt = torch.full((1, 2, 3, 8, 8), 0.2)
+    y_in = torch.full((1, 2, 3, 8, 8), -0.5)
+    inst_mask = torch.zeros(1, 2, 1, 8, 8)
+    inst_mask[:, :, :, 2:5, 2:5] = 1.0
+    coarse_mask = torch.zeros(1, 2, 1, 8, 8)
+    coarse_mask[:, :, :, 1:7, 1:7] = 1.0
+
+    data = {
+        "A": y_in,
+        "B": gt,
+        "B_label_mask": coarse_mask.clone(),
+        "B_source": gt.clone(),
+        "B_instance_mask": inst_mask.clone(),
+        "B_mandatory_mask": inst_mask.clone(),
+        "B_mask_precision_mode": torch.zeros((1, 2), dtype=torch.long),
+        "B_mask_precision_severity": torch.zeros((1, 2), dtype=torch.float32),
+        "A_img_paths": ["clip_0"],
+    }
+
+    torch.manual_seed(42)
+    model.set_input(data)
+
+    ref_region = model.conditioning_mask[0, 0, 0] > 0
+    assert ref_region.any()
+    assert not torch.equal(model.y_t[0, 0][:, ref_region], gt[0, 0][:, ref_region])
+    assert torch.equal(model.y_t[0, 0][:, ~ref_region], gt[0, 0][:, ~ref_region])
+    assert torch.equal(model.gt_image, gt)
+    assert not bool(model.mask_loss_valid[0, 0].item())
+    assert bool(model.mask_loss_valid[0, 1].item())
