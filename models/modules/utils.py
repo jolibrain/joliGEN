@@ -238,9 +238,22 @@ def download_segformer_weight(path):
 
 
 def download_midas_weight(model_type="DPT_Large"):
-    midas = torch.hub.load(
-        "intel-isl/MiDaS:v3_1", model_type, skip_validation=True, trust_repo=True
-    )
+    orig_hub_load = torch.hub.load
+
+    def _trusted_hub_load(*args, **kwargs):
+        kwargs.setdefault("trust_repo", True)
+        return orig_hub_load(*args, **kwargs)
+
+    torch.hub.load = _trusted_hub_load
+    try:
+        midas = orig_hub_load(
+            "intel-isl/MiDaS:v3_1",
+            model_type,
+            skip_validation=True,
+            trust_repo=True,
+        )
+    finally:
+        torch.hub.load = orig_hub_load
     midas.requires_grad_(False)
     midas.eval()
     return midas
