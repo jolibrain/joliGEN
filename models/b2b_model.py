@@ -870,7 +870,9 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                     "mask_precision_severity_embedder",
                 )
             )
-            if "lora_" in name or (self.opt.alg_b2b_mask_prediction and is_mask_module):
+            if "lora_" in name or (
+                getattr(self.opt, "alg_b2b_mask_prediction", False) and is_mask_module
+            ):
                 param.requires_grad = True
                 trainable.append(name)
         if not trainable:
