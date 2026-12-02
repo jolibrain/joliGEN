@@ -274,7 +274,7 @@ def create_clip_model(model_name, config_path, weight_path, img_size):
 
 def create_dinov2_model(model_name, config_path, weight_path, img_size):
     dinov2_model = torch.hub.load(
-        "facebookresearch/dinov2", model_name, force_reload=False
+        "facebookresearch/dinov2", model_name, force_reload=False, trust_repo=True
     )
     return dinov2_model
 
@@ -285,7 +285,7 @@ def create_segformer_model(model_name, config_path, weight_path, img_size):
         weights = torch.jit.load(weight_path).state_dict()
         print("Torch script weights are detected and loaded in %s" % weight_path)
     except:
-        weights = torch.load(weight_path)
+        weights = torch.load(weight_path, weights_only=False)
 
     if "state_dict" in weights:
         weights = weights["state_dict"]

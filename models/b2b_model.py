@@ -1037,7 +1037,9 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             print("loading the model from %s" % load_path)
 
             net = self._unwrap_net(getattr(self, "net" + name))
-            state_dict = torch.load(load_path, map_location=str(self.device))
+            state_dict = torch.load(
+                load_path, map_location=str(self.device), weights_only=False
+            )
             if hasattr(state_dict, "_metadata"):
                 del state_dict._metadata
             if isinstance(state_dict, dict) and "_ema" in state_dict:
