@@ -1060,7 +1060,9 @@ class MATModel(BaseModel):
                 net = net.module
 
             print(f"loading the model from {load_path_effective}")
-            state_dict = torch.load(load_path_effective, map_location=str(self.device))
+            state_dict = torch.load(
+                load_path_effective, map_location=str(self.device), weights_only=False
+            )
             if hasattr(state_dict, "_metadata"):
                 del state_dict._metadata
             if isinstance(state_dict, dict) and "_ema" in state_dict:

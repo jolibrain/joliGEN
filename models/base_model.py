@@ -984,7 +984,9 @@ class BaseModel(ABC):
                 # if you are using PyTorch newer than 0.4 (e.g., built from
                 # GitHub source), you can remove str() on self.device
                 state_dict = torch.load(
-                    load_path_effective, map_location=str(self.device)
+                    load_path_effective,
+                    map_location=str(self.device),
+                    weights_only=False,
                 )
                 if hasattr(state_dict, "_metadata"):
                     del state_dict._metadata

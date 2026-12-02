@@ -23,7 +23,9 @@ class DINOv2Metric(nn.Module):
         )
 
     def _load_model(self, model_name):
-        return torch.hub.load("facebookresearch/dinov2", model_name, force_reload=False)
+        return torch.hub.load(
+            "facebookresearch/dinov2", model_name, force_reload=False, trust_repo=True
+        )
 
     def _prepare_input(self, image):
         if image.ndim != 4:

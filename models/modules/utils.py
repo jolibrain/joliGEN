@@ -76,7 +76,7 @@ def get_weights(weight_path):
         weights = torch.jit.load(weight_path).state_dict()
         print("Torch script weights are detected and loaded in %s" % weight_path)
     except:
-        weights = torch.load(weight_path)
+        weights = torch.load(weight_path, weights_only=False)
     return weights
 
 
@@ -238,7 +238,9 @@ def download_segformer_weight(path):
 
 
 def download_midas_weight(model_type="DPT_Large"):
-    midas = torch.hub.load("intel-isl/MiDaS:v3_1", model_type, skip_validation=True)
+    midas = torch.hub.load(
+        "intel-isl/MiDaS:v3_1", model_type, skip_validation=True, trust_repo=True
+    )
     midas.requires_grad_(False)
     midas.eval()
     return midas
