@@ -201,7 +201,7 @@ class Attention(nn.Module):
         self.proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
 
-    def forward(self, x, rope, window_mask=None):
+    def forward(self, x, rope, window_mask=None, use_sdpa=False):
         B, N, C = x.shape
         qkv = (
             self.qkv(x)
@@ -221,7 +221,7 @@ class Attention(nn.Module):
         k = rope(k)
 
         dropout = self.attn_drop.p if self.training else 0.0
-        if window_mask is None:
+        if window_mask is None and not use_sdpa:
             x = scaled_dot_product_attention(q, k, v, dropout_p=dropout)
         else:
             x = F.scaled_dot_product_attention(
@@ -728,76 +728,31 @@ class VersatileAttention(CrossAttention):
 # ============================================================
 
 
-class JiTViD(nn.Module):
-    """
-    Just video Transformer.
-    - Take video (B,F,C,H,W)
-    - Run JiT blocks per-frame in batch flatten (B*F)
-    - After last transformer block, apply MotionModule across time on TOKEN SPACE
-    - Then run final_layer + unpatchify per frame and return (B,F,C,H,W)
-    - question on pos_emb + temp_emb !!!!!
-    """
+class VideoConditioning(nn.Module):
+    """Shared per-frame B2B conditioning, with checkpoint-compatible module names."""
 
-    def __init__(
+    def _init_conditioning(
         self,
-        input_size=256,
-        patch_size=16,
-        in_channels=3,
-        out_channels=None,
-        hidden_size=768,  # 1024,
-        depth=24,
-        num_heads=16,
-        mlp_ratio=4.0,
-        attn_drop=0.0,
-        proj_drop=0.0,
-        num_classes=1000,
-        bottleneck_dim=128,
-        in_context_len=32,
-        in_context_start=8,
-        num_register_tokens=0,
-        cond_embed_dim=None,
-        mask_size_conditioning=False,
-        mask_prediction=False,
-        temporal_frame_step_conditioning=False,
-        max_frames=8,
-        motion_num_heads=8,
-        motion_num_layers=2,
-        motion_every=0,
-        global_context_conditioning=False,
-        global_context_mode=None,
-        global_context_size=128,
-        object_ref_num_images=0,
-        object_ref_size=64,
+        hidden_size,
+        num_classes,
+        patch_size,
+        bottleneck_dim,
+        mask_size_conditioning,
+        mask_prediction,
+        temporal_frame_step_conditioning,
+        global_context_mode,
+        global_context_size,
+        object_ref_num_images,
+        object_ref_size,
     ):
-        super().__init__()
-        if num_register_tokens < 0:
-            raise ValueError("num_register_tokens must be >= 0")
-        if motion_every < 0:
-            raise ValueError("motion_every must be >= 0")
         if object_ref_num_images < 0:
             raise ValueError("object_ref_num_images must be >= 0")
         if object_ref_num_images > 0 and object_ref_size % patch_size != 0:
             raise ValueError("object_ref_size must be divisible by patch_size")
-        if global_context_mode in (None, ""):
-            global_context_mode = "adaln" if global_context_conditioning else "none"
         if global_context_size % patch_size != 0 and b2b_global_context_tokens_enabled(
             global_context_mode
         ):
             raise ValueError("global_context_size must be divisible by patch_size")
-        self.in_channels = in_channels
-        self.out_channels = in_channels if out_channels is None else out_channels
-        self.out_channel = self.out_channels
-        self.patch_size = patch_size
-        self.num_heads = num_heads
-        self.hidden_size = hidden_size
-        self.input_size = input_size
-        self.in_context_len = in_context_len
-        self.in_context_start = in_context_start
-        self.num_register_tokens = num_register_tokens
-        self.num_classes = num_classes
-        self.max_frames = max_frames
-        self.detail = None
-        self.motion_every = motion_every
         self.mask_size_conditioning = mask_size_conditioning
         self.mask_prediction = mask_prediction
         self.temporal_frame_step_conditioning = temporal_frame_step_conditioning
@@ -879,6 +834,332 @@ class JiTViD(nn.Module):
             else None
         )
 
+    def _init_context_positions(self, hidden_size):
+        if self.global_context_tokens_per_frame > 0:
+            self.global_context_posemb = nn.Parameter(
+                torch.zeros(1, self.global_context_tokens_per_frame, hidden_size),
+                requires_grad=True,
+            )
+            self.global_context_type_embed = nn.Parameter(
+                torch.zeros(1, 1, hidden_size), requires_grad=True
+            )
+            torch.nn.init.normal_(self.global_context_posemb, std=0.02)
+            torch.nn.init.normal_(self.global_context_type_embed, std=0.02)
+        if self.object_ref_token_count > 0:
+            self.object_ref_posemb = nn.Parameter(
+                torch.zeros(1, self.object_ref_token_count, hidden_size),
+                requires_grad=True,
+            )
+            self.object_ref_type_embed = nn.Parameter(
+                torch.zeros(1, 1, hidden_size), requires_grad=True
+            )
+            torch.nn.init.normal_(self.object_ref_posemb, std=0.02)
+            torch.nn.init.normal_(self.object_ref_type_embed, std=0.02)
+
+    def _mask_size_embedding(self, B, F, c, mask_size_cond):
+        if self.mask_size_embedder is None:
+            return c
+        if mask_size_cond is None:
+            mask_size_cond = torch.zeros(B * F, 6, device=c.device, dtype=c.dtype)
+        else:
+            if mask_size_cond.ndim == 2 and mask_size_cond.shape == (B, 6):
+                mask_size_cond = repeat(mask_size_cond, "b d -> (b f) d", f=F)
+            elif mask_size_cond.ndim == 3 and mask_size_cond.shape == (B, F, 6):
+                mask_size_cond = rearrange(mask_size_cond, "b f d -> (b f) d")
+            elif mask_size_cond.ndim == 2 and mask_size_cond.shape == (B * F, 6):
+                pass
+            else:
+                raise RuntimeError(
+                    "Expected mask_size_cond shape "
+                    f"{(B, 6)}, {(B, F, 6)}, or {(B * F, 6)}, "
+                    f"got {tuple(mask_size_cond.shape)}"
+                )
+            mask_size_cond = mask_size_cond.to(device=c.device, dtype=c.dtype)
+        return c + self.mask_size_embedder(mask_size_cond)
+
+    def _mask_precision_embedding(self, B, F, c, mode, severity):
+        if self.mask_precision_mode_embedder is None:
+            return c
+
+        def flatten_condition(value, default, dtype):
+            if value is None:
+                return torch.full((B * F,), default, device=c.device, dtype=dtype)
+            value = value.to(device=c.device, dtype=dtype)
+            if value.numel() == B:
+                value = repeat(value.reshape(B), "b -> (b f)", f=F)
+            elif value.numel() == B * F:
+                value = value.reshape(B * F)
+            else:
+                raise RuntimeError(
+                    "mask precision conditioning must match video batch or frames"
+                )
+            return value
+
+        mode = flatten_condition(mode, 0, torch.long)
+        severity = flatten_condition(severity, 0.0, c.dtype).unsqueeze(1)
+        return (
+            c
+            + self.mask_precision_mode_embedder(mode)
+            + self.mask_precision_severity_embedder(severity)
+        )
+
+    def _temporal_frame_step_embedding(self, B, F, c, temporal_frame_step):
+        if self.temporal_frame_step_embedder is None:
+            return c
+        if temporal_frame_step is None:
+            temporal_frame_step = torch.zeros(B * F, device=c.device, dtype=c.dtype)
+        elif not torch.is_tensor(temporal_frame_step):
+            temporal_frame_step = torch.as_tensor(temporal_frame_step)
+
+        temporal_frame_step = temporal_frame_step.to(device=c.device)
+        if temporal_frame_step.ndim == 0:
+            temporal_frame_step = temporal_frame_step.reshape(1).expand(B * F)
+        elif temporal_frame_step.ndim == 1:
+            if temporal_frame_step.shape[0] == B:
+                temporal_frame_step = repeat(temporal_frame_step, "b -> (b f)", f=F)
+            elif temporal_frame_step.shape[0] == B * F:
+                pass
+            else:
+                raise RuntimeError(
+                    "Expected temporal_frame_step shape "
+                    f"{(B,)}, {(B, 1)}, {(B, F)}, {(B * F,)}, or {(B * F, 1)}, "
+                    f"got {tuple(temporal_frame_step.shape)}"
+                )
+        elif temporal_frame_step.ndim == 2:
+            if temporal_frame_step.shape == (B, 1):
+                temporal_frame_step = repeat(
+                    temporal_frame_step[:, 0], "b -> (b f)", f=F
+                )
+            elif temporal_frame_step.shape == (B, F):
+                temporal_frame_step = rearrange(temporal_frame_step, "b f -> (b f)")
+            elif temporal_frame_step.shape == (B * F, 1):
+                temporal_frame_step = temporal_frame_step[:, 0]
+            else:
+                raise RuntimeError(
+                    "Expected temporal_frame_step shape "
+                    f"{(B,)}, {(B, 1)}, {(B, F)}, {(B * F,)}, or {(B * F, 1)}, "
+                    f"got {tuple(temporal_frame_step.shape)}"
+                )
+        else:
+            raise RuntimeError(
+                "Expected temporal_frame_step shape "
+                f"{(B,)}, {(B, 1)}, {(B, F)}, {(B * F,)}, or {(B * F, 1)}, "
+                f"got {tuple(temporal_frame_step.shape)}"
+            )
+
+        temporal_frame_step = temporal_frame_step.to(dtype=c.dtype)
+        return c + self.temporal_frame_step_embedder(temporal_frame_step)
+
+    def _prepare_global_context(self, B, F, global_context, device, dtype):
+        if global_context is None:
+            return None
+        if global_context.ndim == 4 and global_context.shape[0] == B:
+            global_context = repeat(global_context, "b c h w -> b f c h w", f=F)
+        elif global_context.ndim != 5 or global_context.shape[:2] != (B, F):
+            raise RuntimeError(
+                "Expected global_context shape "
+                f"{(B, F, 3, self.global_context_size, self.global_context_size)} "
+                f"or {(B, 3, self.global_context_size, self.global_context_size)}, "
+                f"got {tuple(global_context.shape)}"
+            )
+        if global_context.shape[2] != 3:
+            raise RuntimeError(
+                f"Expected global_context with 3 channels, got {global_context.shape[2]}"
+            )
+        return global_context.to(device=device, dtype=dtype)
+
+    def _global_context_embedding(self, B, F, c, global_context):
+        if self.global_context_encoder is None or global_context is None:
+            return c
+        global_context = self._prepare_global_context(
+            B, F, global_context, c.device, c.dtype
+        )
+        flat_context = rearrange(global_context, "b f c h w -> (b f) c h w")
+        return c + self.global_context_encoder(flat_context)
+
+    def _global_context_tokens(self, B, F, global_context, device, dtype):
+        if self.global_context_embedder is None:
+            return None
+
+        S = self.global_context_size
+        if global_context is None:
+            global_context = torch.zeros(B, F, 3, S, S, device=device, dtype=dtype)
+        else:
+            global_context = self._prepare_global_context(
+                B, F, global_context, device, dtype
+            )
+
+        flat_context = rearrange(global_context, "b f c h w -> (b f) c h w")
+        context_tokens = self.global_context_embedder(flat_context)
+        return (
+            context_tokens + self.global_context_posemb + self.global_context_type_embed
+        )
+
+    def _object_reference_tokens(self, B, F, object_refs, device, dtype):
+        if self.object_ref_embedder is None:
+            return None
+
+        R = self.object_ref_num_images
+        S = self.object_ref_size
+        if object_refs is None:
+            object_refs = torch.zeros(B, F, R, 3, S, S, device=device, dtype=dtype)
+        elif object_refs.ndim == 4 and object_refs.shape == (R, 3, S, S):
+            object_refs = object_refs[None, None].expand(B, F, -1, -1, -1, -1)
+        elif object_refs.ndim == 5 and object_refs.shape == (B, R, 3, S, S):
+            object_refs = object_refs[:, None].expand(-1, F, -1, -1, -1, -1)
+        elif object_refs.ndim == 5 and object_refs.shape == (B * F, R, 3, S, S):
+            object_refs = rearrange(
+                object_refs, "(b f) r c h w -> b f r c h w", b=B, f=F
+            )
+        elif object_refs.ndim == 6 and object_refs.shape == (B, F, R, 3, S, S):
+            pass
+        else:
+            raise RuntimeError(
+                "Expected object_refs shape "
+                f"{(R, 3, S, S)}, {(B, R, 3, S, S)}, "
+                f"{(B * F, R, 3, S, S)}, or {(B, F, R, 3, S, S)}, "
+                f"got {tuple(object_refs.shape)}"
+            )
+
+        object_refs = object_refs.to(device=device, dtype=dtype)
+        flat_refs = rearrange(object_refs, "b f r c h w -> (b f r) c h w")
+        ref_tokens = self.object_ref_embedder(flat_refs)
+        ref_tokens = rearrange(
+            ref_tokens,
+            "(bf r) p d -> bf (r p) d",
+            bf=B * F,
+            r=R,
+        )
+        return ref_tokens + self.object_ref_posemb + self.object_ref_type_embed
+
+    def _condition_frames(
+        self,
+        B,
+        F,
+        x,
+        t,
+        y,
+        mask_size_cond,
+        mask_precision_mode,
+        mask_precision_severity,
+        temporal_frame_step,
+        global_context,
+        object_refs,
+    ):
+        t = t.reshape(-1)
+        if t.shape[0] == B:
+            t2d = repeat(t, "b -> (b f)", f=F)
+        elif t.shape[0] == B * F:
+            t2d = t
+        else:
+            raise RuntimeError(
+                f"Unexpected timestep length {t.shape[0]} (expected {B} or  {B* F})."
+            )
+        y = y.reshape(-1)
+        if y.shape[0] == B:
+            y2d = repeat(y, "b -> (b f)", f=F)
+        elif y.shape[0] == B * F:
+            y2d = y
+        else:
+            raise RuntimeError(
+                f"Unexpected timestep length {y.shape[0]} (expected {B} or  {B* F})."
+            )
+
+        t_emb = self.t_embedder(t2d)  # (B*F, D )
+        y_emb = self.y_embedder(y2d)  # (B*F, D)
+        c = t_emb + y_emb
+        c = self._mask_size_embedding(B, F, c, mask_size_cond)
+        c = self._mask_precision_embedding(
+            B, F, c, mask_precision_mode, mask_precision_severity
+        )
+        c = self._temporal_frame_step_embedding(B, F, c, temporal_frame_step)
+        c = self._global_context_embedding(B, F, c, global_context)
+        global_context_tokens = self._global_context_tokens(
+            B, F, global_context, x.device, x.dtype
+        )
+        object_ref_tokens = self._object_reference_tokens(
+            B, F, object_refs, x.device, x.dtype
+        )
+
+        return c, y_emb, global_context_tokens, object_ref_tokens
+
+
+class JiTViD(VideoConditioning):
+    """
+    Just video Transformer.
+    - Take video (B,F,C,H,W)
+    - Run JiT blocks per-frame in batch flatten (B*F)
+    - After last transformer block, apply MotionModule across time on TOKEN SPACE
+    - Then run final_layer + unpatchify per frame and return (B,F,C,H,W)
+    - question on pos_emb + temp_emb !!!!!
+    """
+
+    def __init__(
+        self,
+        input_size=256,
+        patch_size=16,
+        in_channels=3,
+        out_channels=None,
+        hidden_size=768,  # 1024,
+        depth=24,
+        num_heads=16,
+        mlp_ratio=4.0,
+        attn_drop=0.0,
+        proj_drop=0.0,
+        num_classes=1000,
+        bottleneck_dim=128,
+        in_context_len=32,
+        in_context_start=8,
+        num_register_tokens=0,
+        cond_embed_dim=None,
+        mask_size_conditioning=False,
+        mask_prediction=False,
+        temporal_frame_step_conditioning=False,
+        max_frames=8,
+        motion_num_heads=8,
+        motion_num_layers=2,
+        motion_every=0,
+        global_context_conditioning=False,
+        global_context_mode=None,
+        global_context_size=128,
+        object_ref_num_images=0,
+        object_ref_size=64,
+    ):
+        super().__init__()
+        if num_register_tokens < 0:
+            raise ValueError("num_register_tokens must be >= 0")
+        if motion_every < 0:
+            raise ValueError("motion_every must be >= 0")
+        if global_context_mode in (None, ""):
+            global_context_mode = "adaln" if global_context_conditioning else "none"
+        self.in_channels = in_channels
+        self.out_channels = in_channels if out_channels is None else out_channels
+        self.out_channel = self.out_channels
+        self.patch_size = patch_size
+        self.num_heads = num_heads
+        self.hidden_size = hidden_size
+        self.input_size = input_size
+        self.in_context_len = in_context_len
+        self.in_context_start = in_context_start
+        self.num_register_tokens = num_register_tokens
+        self.num_classes = num_classes
+        self.max_frames = max_frames
+        self.detail = None
+        self.motion_every = motion_every
+        self._init_conditioning(
+            hidden_size,
+            num_classes,
+            patch_size,
+            bottleneck_dim,
+            mask_size_conditioning,
+            mask_prediction,
+            temporal_frame_step_conditioning,
+            global_context_mode,
+            global_context_size,
+            object_ref_num_images,
+            object_ref_size,
+        )
+
         # linear embed
         self.x_embedder = BottleneckPatchEmbed(
             input_size, patch_size, in_channels, bottleneck_dim, hidden_size, bias=True
@@ -903,26 +1184,7 @@ class JiTViD(nn.Module):
                 torch.zeros(1, self.in_context_len, hidden_size), requires_grad=True
             )
             torch.nn.init.normal_(self.in_context_posemb, std=0.02)
-        if self.global_context_tokens_per_frame > 0:
-            self.global_context_posemb = nn.Parameter(
-                torch.zeros(1, self.global_context_tokens_per_frame, hidden_size),
-                requires_grad=True,
-            )
-            self.global_context_type_embed = nn.Parameter(
-                torch.zeros(1, 1, hidden_size), requires_grad=True
-            )
-            torch.nn.init.normal_(self.global_context_posemb, std=0.02)
-            torch.nn.init.normal_(self.global_context_type_embed, std=0.02)
-        if self.object_ref_token_count > 0:
-            self.object_ref_posemb = nn.Parameter(
-                torch.zeros(1, self.object_ref_token_count, hidden_size),
-                requires_grad=True,
-            )
-            self.object_ref_type_embed = nn.Parameter(
-                torch.zeros(1, 1, hidden_size), requires_grad=True
-            )
-            torch.nn.init.normal_(self.object_ref_posemb, std=0.02)
-            torch.nn.init.normal_(self.object_ref_type_embed, std=0.02)
+        self._init_context_positions(hidden_size)
 
         # rope
         half_head_dim = hidden_size // num_heads // 2
@@ -1112,182 +1374,6 @@ class JiTViD(nn.Module):
     # ---------------------------
     #  forward video
     # ---------------------------
-    def _mask_size_embedding(self, B, F, c, mask_size_cond):
-        if self.mask_size_embedder is None:
-            return c
-        if mask_size_cond is None:
-            mask_size_cond = torch.zeros(B * F, 6, device=c.device, dtype=c.dtype)
-        else:
-            if mask_size_cond.ndim == 2 and mask_size_cond.shape == (B, 6):
-                mask_size_cond = repeat(mask_size_cond, "b d -> (b f) d", f=F)
-            elif mask_size_cond.ndim == 3 and mask_size_cond.shape == (B, F, 6):
-                mask_size_cond = rearrange(mask_size_cond, "b f d -> (b f) d")
-            elif mask_size_cond.ndim == 2 and mask_size_cond.shape == (B * F, 6):
-                pass
-            else:
-                raise RuntimeError(
-                    "Expected mask_size_cond shape "
-                    f"{(B, 6)}, {(B, F, 6)}, or {(B * F, 6)}, "
-                    f"got {tuple(mask_size_cond.shape)}"
-                )
-            mask_size_cond = mask_size_cond.to(device=c.device, dtype=c.dtype)
-        return c + self.mask_size_embedder(mask_size_cond)
-
-    def _mask_precision_embedding(self, B, F, c, mode, severity):
-        if self.mask_precision_mode_embedder is None:
-            return c
-
-        def flatten_condition(value, default, dtype):
-            if value is None:
-                return torch.full((B * F,), default, device=c.device, dtype=dtype)
-            value = value.to(device=c.device, dtype=dtype)
-            if value.numel() == B:
-                value = repeat(value.reshape(B), "b -> (b f)", f=F)
-            elif value.numel() == B * F:
-                value = value.reshape(B * F)
-            else:
-                raise RuntimeError(
-                    "mask precision conditioning must match video batch or frames"
-                )
-            return value
-
-        mode = flatten_condition(mode, 0, torch.long)
-        severity = flatten_condition(severity, 0.0, c.dtype).unsqueeze(1)
-        return (
-            c
-            + self.mask_precision_mode_embedder(mode)
-            + self.mask_precision_severity_embedder(severity)
-        )
-
-    def _temporal_frame_step_embedding(self, B, F, c, temporal_frame_step):
-        if self.temporal_frame_step_embedder is None:
-            return c
-        if temporal_frame_step is None:
-            temporal_frame_step = torch.zeros(B * F, device=c.device, dtype=c.dtype)
-        elif not torch.is_tensor(temporal_frame_step):
-            temporal_frame_step = torch.as_tensor(temporal_frame_step)
-
-        temporal_frame_step = temporal_frame_step.to(device=c.device)
-        if temporal_frame_step.ndim == 0:
-            temporal_frame_step = temporal_frame_step.reshape(1).expand(B * F)
-        elif temporal_frame_step.ndim == 1:
-            if temporal_frame_step.shape[0] == B:
-                temporal_frame_step = repeat(temporal_frame_step, "b -> (b f)", f=F)
-            elif temporal_frame_step.shape[0] == B * F:
-                pass
-            else:
-                raise RuntimeError(
-                    "Expected temporal_frame_step shape "
-                    f"{(B,)}, {(B, 1)}, {(B, F)}, {(B * F,)}, or {(B * F, 1)}, "
-                    f"got {tuple(temporal_frame_step.shape)}"
-                )
-        elif temporal_frame_step.ndim == 2:
-            if temporal_frame_step.shape == (B, 1):
-                temporal_frame_step = repeat(
-                    temporal_frame_step[:, 0], "b -> (b f)", f=F
-                )
-            elif temporal_frame_step.shape == (B, F):
-                temporal_frame_step = rearrange(temporal_frame_step, "b f -> (b f)")
-            elif temporal_frame_step.shape == (B * F, 1):
-                temporal_frame_step = temporal_frame_step[:, 0]
-            else:
-                raise RuntimeError(
-                    "Expected temporal_frame_step shape "
-                    f"{(B,)}, {(B, 1)}, {(B, F)}, {(B * F,)}, or {(B * F, 1)}, "
-                    f"got {tuple(temporal_frame_step.shape)}"
-                )
-        else:
-            raise RuntimeError(
-                "Expected temporal_frame_step shape "
-                f"{(B,)}, {(B, 1)}, {(B, F)}, {(B * F,)}, or {(B * F, 1)}, "
-                f"got {tuple(temporal_frame_step.shape)}"
-            )
-
-        temporal_frame_step = temporal_frame_step.to(dtype=c.dtype)
-        return c + self.temporal_frame_step_embedder(temporal_frame_step)
-
-    def _prepare_global_context(self, B, F, global_context, device, dtype):
-        if global_context is None:
-            return None
-        if global_context.ndim == 4 and global_context.shape[0] == B:
-            global_context = repeat(global_context, "b c h w -> b f c h w", f=F)
-        elif global_context.ndim != 5 or global_context.shape[:2] != (B, F):
-            raise RuntimeError(
-                "Expected global_context shape "
-                f"{(B, F, 3, self.global_context_size, self.global_context_size)} "
-                f"or {(B, 3, self.global_context_size, self.global_context_size)}, "
-                f"got {tuple(global_context.shape)}"
-            )
-        if global_context.shape[2] != 3:
-            raise RuntimeError(
-                f"Expected global_context with 3 channels, got {global_context.shape[2]}"
-            )
-        return global_context.to(device=device, dtype=dtype)
-
-    def _global_context_embedding(self, B, F, c, global_context):
-        if self.global_context_encoder is None or global_context is None:
-            return c
-        global_context = self._prepare_global_context(
-            B, F, global_context, c.device, c.dtype
-        )
-        flat_context = rearrange(global_context, "b f c h w -> (b f) c h w")
-        return c + self.global_context_encoder(flat_context)
-
-    def _global_context_tokens(self, B, F, global_context, device, dtype):
-        if self.global_context_embedder is None:
-            return None
-
-        S = self.global_context_size
-        if global_context is None:
-            global_context = torch.zeros(B, F, 3, S, S, device=device, dtype=dtype)
-        else:
-            global_context = self._prepare_global_context(
-                B, F, global_context, device, dtype
-            )
-
-        flat_context = rearrange(global_context, "b f c h w -> (b f) c h w")
-        context_tokens = self.global_context_embedder(flat_context)
-        return (
-            context_tokens + self.global_context_posemb + self.global_context_type_embed
-        )
-
-    def _object_reference_tokens(self, B, F, object_refs, device, dtype):
-        if self.object_ref_embedder is None:
-            return None
-
-        R = self.object_ref_num_images
-        S = self.object_ref_size
-        if object_refs is None:
-            object_refs = torch.zeros(B, F, R, 3, S, S, device=device, dtype=dtype)
-        elif object_refs.ndim == 4 and object_refs.shape == (R, 3, S, S):
-            object_refs = object_refs[None, None].expand(B, F, -1, -1, -1, -1)
-        elif object_refs.ndim == 5 and object_refs.shape == (B, R, 3, S, S):
-            object_refs = object_refs[:, None].expand(-1, F, -1, -1, -1, -1)
-        elif object_refs.ndim == 5 and object_refs.shape == (B * F, R, 3, S, S):
-            object_refs = rearrange(
-                object_refs, "(b f) r c h w -> b f r c h w", b=B, f=F
-            )
-        elif object_refs.ndim == 6 and object_refs.shape == (B, F, R, 3, S, S):
-            pass
-        else:
-            raise RuntimeError(
-                "Expected object_refs shape "
-                f"{(R, 3, S, S)}, {(B, R, 3, S, S)}, "
-                f"{(B * F, R, 3, S, S)}, or {(B, F, R, 3, S, S)}, "
-                f"got {tuple(object_refs.shape)}"
-            )
-
-        object_refs = object_refs.to(device=device, dtype=dtype)
-        flat_refs = rearrange(object_refs, "b f r c h w -> (b f r) c h w")
-        ref_tokens = self.object_ref_embedder(flat_refs)
-        ref_tokens = rearrange(
-            ref_tokens,
-            "(bf r) p d -> bf (r p) d",
-            bf=B * F,
-            r=R,
-        )
-        return ref_tokens + self.object_ref_posemb + self.object_ref_type_embed
-
     def forward(
         self,
         x,
@@ -1316,39 +1402,18 @@ class JiTViD(nn.Module):
         frames = x
         x = self.x_embedder(frames) + self.pos_embed
 
-        t = t.reshape(-1)
-        if t.shape[0] == B:
-            t2d = repeat(t, "b -> (b f)", f=F)
-        elif t.shape[0] == B * F:
-            t2d = t
-        else:
-            raise RuntimeError(
-                f"Unexpected timestep length {t.shape[0]} (expected {B} or  {B* F})."
-            )
-        y = y.reshape(-1)
-        if y.shape[0] == B:
-            y2d = repeat(y, "b -> (b f)", f=F)
-        elif y.shape[0] == B * F:
-            y2d = y
-        else:
-            raise RuntimeError(
-                f"Unexpected timestep length {y.shape[0]} (expected {B} or  {B* F})."
-            )
-
-        t_emb = self.t_embedder(t2d)  # (B*F, D )
-        y_emb = self.y_embedder(y2d)  # (B*F, D)
-        c = t_emb + y_emb
-        c = self._mask_size_embedding(B, F, c, mask_size_cond)
-        c = self._mask_precision_embedding(
-            B, F, c, mask_precision_mode, mask_precision_severity
-        )
-        c = self._temporal_frame_step_embedding(B, F, c, temporal_frame_step)
-        c = self._global_context_embedding(B, F, c, global_context)
-        global_context_tokens = self._global_context_tokens(
-            B, F, global_context, x.device, x.dtype
-        )
-        object_ref_tokens = self._object_reference_tokens(
-            B, F, object_refs, x.device, x.dtype
+        c, y_emb, global_context_tokens, object_ref_tokens = self._condition_frames(
+            B,
+            F,
+            x,
+            t,
+            y,
+            mask_size_cond,
+            mask_precision_mode,
+            mask_precision_severity,
+            temporal_frame_step,
+            global_context,
+            object_refs,
         )
 
         if self.detail is not None:

@@ -113,7 +113,7 @@ def load_train_options(train_config_path, device):
         opt.alg_diffusion_cond_embed_dim = 256
         if (
             opt.alg_diffusion_cond_image_creation == "computed_sketch"
-            and opt.G_netG in ["unet_vid", "vit_vid"]
+            and opt.G_netG in ["unet_vid", "vit_vid", "ujit_vid"]
         ):
             opt.alg_diffusion_cond_embed = opt.alg_diffusion_cond_image_creation
     return opt

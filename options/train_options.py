@@ -338,6 +338,11 @@ class TrainOptions(CommonOptions):
             help="Maximum number of samples allowed per dataset to compute fid. If the dataset directory contains more than nb_img_max_fid, only a subset is used.",
         )
         parser.add_argument(
+            "--train_record_epoch_cost",
+            action="store_true",
+            help="Record epoch wall time, throughput, GPU-hours and rank 0 peak CUDA allocation.",
+        )
+        parser.add_argument(
             "--train_iter_size",
             type=int,
             default=1,

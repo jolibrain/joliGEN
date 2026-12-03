@@ -34,12 +34,12 @@ from data.online_creation import (
     randomize_instance_mask,
 )
 from util.b2b_context import (
+    B2B_VIDEO_BACKBONES,
     VALID_B2B_GLOBAL_CONTEXT_MODES,
     b2b_global_context_enabled,
     b2b_global_context_mode_from_opt,
     b2b_global_context_tokens_enabled,
 )
-
 
 class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
     @staticmethod
@@ -457,6 +457,17 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                 raise ValueError(
                     "U-JiT requires strict checkpoint loading. Disable train_finetune and use the converted checkpoint."
                 )
+        if getattr(opt, "G_netG", "") == "ujit_vid":
+            if getattr(opt, "G_vit_vid_motion_every", 0):
+                raise ValueError(
+                    "ujit_vid uses joint attention; set G_vit_vid_motion_every=0"
+                )
+            if getattr(opt, "data_temporal_number_frames", 2) not in (1, 2):
+                raise ValueError("ujit_vid supports one or two frames")
+            if getattr(opt, "train_finetune", False):
+                raise ValueError(
+                    "Use a scratch run or a strict ujit_vid checkpoint resume"
+                )
         steps = getattr(opt, "alg_b2b_denoise_timesteps", [50])
         if isinstance(steps, int):
             steps = [steps]
@@ -513,14 +524,14 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
 
         if getattr(opt, "alg_b2b_mask_size_conditioning", False) and getattr(
             opt, "G_netG", ""
-        ) not in ["vit", "vit_vid"]:
+        ) not in ("vit", *B2B_VIDEO_BACKBONES):
             raise ValueError(
-                "--alg_b2b_mask_size_conditioning is only supported with vit/vit_vid B2B"
+                "--alg_b2b_mask_size_conditioning requires a B2B transformer backbone"
             )
         if getattr(opt, "alg_b2b_mask_prediction", False):
-            if getattr(opt, "G_netG", "") not in ["vit", "vit_vid"]:
+            if getattr(opt, "G_netG", "") not in ("vit", *B2B_VIDEO_BACKBONES):
                 raise ValueError(
-                    "--alg_b2b_mask_prediction is only supported with vit/vit_vid B2B"
+                    "--alg_b2b_mask_prediction requires a B2B transformer backbone"
                 )
             if getattr(opt, "alg_diffusion_task", "") != "inpainting":
                 raise ValueError(
@@ -581,9 +592,9 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
         if forced_class_token < -1:
             raise ValueError("--alg_b2b_force_class_token must be -1 or >= 0")
         if forced_class_token >= 0:
-            if getattr(opt, "G_netG", "") not in ["vit", "vit_vid"]:
+            if getattr(opt, "G_netG", "") not in ("vit", *B2B_VIDEO_BACKBONES):
                 raise ValueError(
-                    "--alg_b2b_force_class_token is only supported with vit/vit_vid B2B"
+                    "--alg_b2b_force_class_token requires a B2B transformer backbone"
                 )
             num_classes = int(getattr(opt, "G_vit_num_classes", 1))
             if forced_class_token >= num_classes:
@@ -591,10 +602,10 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                     "--alg_b2b_force_class_token must be < --G_vit_num_classes"
                 )
         if getattr(opt, "alg_b2b_temporal_frame_step_conditioning", False):
-            if getattr(opt, "G_netG", "") != "vit_vid":
+            if getattr(opt, "G_netG", "") not in B2B_VIDEO_BACKBONES:
                 raise ValueError(
                     "--alg_b2b_temporal_frame_step_conditioning is only supported "
-                    "with vit_vid B2B"
+                    "with a B2B video transformer"
                 )
             if int(getattr(opt, "data_temporal_number_frames", 1)) < 2:
                 raise ValueError(
@@ -607,16 +618,20 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             global_context_mode
         )
         if b2b_global_context_enabled(global_context_mode):
-            if getattr(opt, "G_netG", "") != "vit_vid":
+            if getattr(opt, "G_netG", "") not in B2B_VIDEO_BACKBONES:
                 raise ValueError(
                     "--alg_b2b_global_context_mode/"
                     "--alg_b2b_global_context_conditioning is only supported "
-                    "with vit_vid B2B"
+                    "with a B2B video transformer"
                 )
             if getattr(opt, "alg_b2b_global_context_size", 128) <= 0:
                 raise ValueError("--alg_b2b_global_context_size must be > 0")
             if b2b_global_context_tokens_enabled(global_context_mode):
-                patch_size = int(getattr(opt, "G_vit_patch_size", 16))
+                patch_size = (
+                    16
+                    if opt.G_netG == "ujit_vid"
+                    else int(getattr(opt, "G_vit_patch_size", 16))
+                )
                 if int(getattr(opt, "alg_b2b_global_context_size", 128)) % patch_size:
                     raise ValueError(
                         "--alg_b2b_global_context_size must be divisible by "
@@ -629,14 +644,18 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
 
         object_ref_paths = getattr(opt, "alg_b2b_object_ref_paths", []) or []
         if object_ref_paths:
-            if getattr(opt, "G_netG", "") != "vit_vid":
+            if getattr(opt, "G_netG", "") not in B2B_VIDEO_BACKBONES:
                 raise ValueError(
-                    "--alg_b2b_object_ref_paths is only supported with vit_vid B2B"
+                    "--alg_b2b_object_ref_paths is only supported with a B2B video transformer"
                 )
             object_ref_size = int(getattr(opt, "alg_b2b_object_ref_size", 64))
             if object_ref_size <= 0:
                 raise ValueError("--alg_b2b_object_ref_size must be > 0")
-            patch_size = int(getattr(opt, "G_vit_patch_size", 16))
+            patch_size = (
+                16
+                if opt.G_netG == "ujit_vid"
+                else int(getattr(opt, "G_vit_patch_size", 16))
+            )
             if object_ref_size % patch_size != 0:
                 raise ValueError(
                     "--alg_b2b_object_ref_size must be divisible by --G_vit_patch_size"
@@ -721,7 +740,7 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
         if self.opt.alg_diffusion_cond_image_creation == "previous_frame":
             self.gen_visual_names.insert(0, "previous_frame_")
 
-        if self.opt.G_netG == "vit_vid":
+        if self.opt.G_netG in B2B_VIDEO_BACKBONES:
             max_visual_outputs = batch_size * self.opt.data_temporal_number_frames
             for k in range(max_visual_outputs):
                 self.visual_names.append(
@@ -1042,7 +1061,10 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                     torch.save(self._merged_b2b_lora_state_dict(net_ema), ema_save_path)
 
     def load_networks(self, epoch, load_dir=None):
-        if getattr(self.opt, "G_vit_vid_ujit_detail", False):
+        if (
+            getattr(self.opt, "G_vit_vid_ujit_detail", False)
+            or getattr(self.opt, "G_netG", "") == "ujit_vid"
+        ):
             directory = load_dir or self.save_dir
             path = os.path.join(directory, f"{epoch}_net_G_A.pth")
             ema = os.path.join(directory, f"{epoch}_net_G_A_ema.pth")
@@ -1188,10 +1210,20 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
         return refs.to(self.device)
 
     def set_input(self, data):
+        if self.opt.G_netG == "ujit_vid" and data["A"].ndim == 4:
+            data = dict(data)
+            for field in (
+                "A",
+                "B",
+                "B_label_mask",
+                "B_source",
+                "B_instance_mask",
+                "B_mandatory_mask",
+            ):
+                if field in data:
+                    data[field] = data[field].unsqueeze(1)
         self.global_context = self._b2b_global_context_from_data(data)
-        if (
-            len(data["A"].to(self.device).shape) == 5
-        ) and self.opt.G_netG != "vit_vid":  # we're using temporal successive frames
+        if data["A"].ndim == 5 and self.opt.G_netG not in B2B_VIDEO_BACKBONES:
             self.previous_frame = data["A"].to(self.device)[:, 0]
             self.y_t = data["A"].to(self.device)[:, 1]
             self.gt_image = data["B"].to(self.device)[:, 1]
@@ -1276,7 +1308,10 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             )
 
         if self.opt.alg_diffusion_cond_image_creation == "y_t":
-            if self.opt.alg_b2b_autoregressive and self.opt.G_netG == "vit_vid":
+            if (
+                self.opt.alg_b2b_autoregressive
+                and self.opt.G_netG in B2B_VIDEO_BACKBONES
+            ):
                 B, T, C, H, W = self.gt_image.shape
                 gt_image_mix = self.y_t.clone()
 
@@ -1291,6 +1326,8 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                     idx = torch.zeros(B, dtype=torch.long, device=self.device)
                 else:
                     idx = torch.randint(0, T, (B,), device=self.device)
+                if self.opt.G_netG == "ujit_vid" and T == 1:
+                    use_gt.zero_()  # Keep the singleton frame available for generation.
                 self.use_gt = use_gt  # (B,) bool
                 self.ref_idx = idx  # (B,) long, valid even if use_gt False
                 if use_gt.any():
@@ -1797,7 +1834,7 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
             return loss
         return torch.mean(criterion(target, pred))
 
-    def inference(self, nb_imgs, offset=0):
+    def inference(self, nb_imgs, offset=0, init_noise=None):
         offset = 0
         if (
             not self.opt.isTrain
@@ -1885,9 +1922,10 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                 self.gt_image_dilated_per_step = {}
                 use_gt = getattr(self, "use_gt", None)
                 ref_idx = getattr(self, "ref_idx", None)
-                shared_init_noise = None
+                shared_init_noise = init_noise
                 if (
-                    not self.opt.isTrain
+                    init_noise is None
+                    and not self.opt.isTrain
                     and isinstance(self.opt.alg_b2b_denoise_timesteps, list)
                     and len(self.opt.alg_b2b_denoise_timesteps) > 1
                 ):
@@ -1956,7 +1994,7 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
 
         self.visuals = self.fake_B  # self.output
 
-        if not self.opt.G_netG == "vit_vid":
+        if self.opt.G_netG not in B2B_VIDEO_BACKBONES:
             for name in self.gen_visual_names:
                 whole_tensor = getattr(self, name[:-1])  # i.e. self.output, ...
                 for k in range(min(nb_imgs, self.get_current_batch_size())):
@@ -1973,6 +2011,10 @@ class B2BModel(B2BRefinerTrainingMixin, BaseDiffusionModel):
                         cur_name = name + str(
                             offset + bs * (self.opt.data_temporal_number_frames) + k
                         )
+                        if k >= whole_tensor.shape[1]:
+                            if hasattr(self, cur_name):
+                                delattr(self, cur_name)
+                            continue
                         cur_tensor = whole_tensor[bs, k, :, :, :].unsqueeze(0)
                         if "mask" in name:
                             cur_tensor = self._b2b_visual_mask_tensor(name, cur_tensor)

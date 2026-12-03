@@ -9,6 +9,7 @@ import torch
 if torch.__version__[0] == "2":
     import torch._dynamo
 
+from util.b2b_context import B2B_VIDEO_BACKBONES
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from contextlib import ExitStack
@@ -794,11 +795,11 @@ class BaseModel(ABC):
                 self.opt.model_type != "cut"
                 and self.opt.model_type != "cycle_gan"
                 and not self.opt.G_netG == "unet_vid"
-                and not self.opt.G_netG == "vit_vid"
+                and self.opt.G_netG not in B2B_VIDEO_BACKBONES
             ):  # GANs have more outputs in practice, including semantics
                 if i == nb_imgs - 1:
                     break
-        if phase == "test" and self.opt.G_netG in ["unet_vid", "vit_vid"]:
+        if phase == "test" and self.opt.G_netG in ("unet_vid", *B2B_VIDEO_BACKBONES):
             visual_ret = visual_ret[
                 : self.opt.test_batch_size * (self.opt.data_temporal_number_frames)
             ]
@@ -2020,7 +2021,7 @@ class BaseModel(ABC):
 
             i = 0
             for sub_list in self.visual_names:
-                if self.opt.G_netG in ["unet_vid", "vit_vid"]:
+                if self.opt.G_netG in ("unet_vid", *B2B_VIDEO_BACKBONES):
                     for name in sub_list:
                         if hasattr(self, name):
                             setattr(
@@ -2101,7 +2102,7 @@ class BaseModel(ABC):
         real_tensor = (torch.clamp(torch.cat(real_list), min=-1.0, max=1.0) + 1.0) / 2.0
         fake_tensor = (torch.clamp(torch.cat(fake_list), min=-1.0, max=1.0) + 1.0) / 2.0
         mask_tensor = torch.cat(mask_list) if use_b2b_metric_mask else None
-        if self.opt.G_netG in ["unet_vid", "vit_vid"]:  # temporal
+        if self.opt.G_netG in ("unet_vid", *B2B_VIDEO_BACKBONES):  # temporal
             if use_b2b_metric_mask:
                 real_tensor, fake_tensor, mask_tensor = rearrange_5dto4d_bf(
                     real_tensor, fake_tensor, mask_tensor
@@ -2303,7 +2304,7 @@ class BaseModel(ABC):
             self.ssim_step = {}
             self.lpips_step = {}
             self.dinov2_step = {}
-            filter_psnr_78 = self.opt.G_netG in ["unet_vid", "vit_vid"]
+            filter_psnr_78 = self.opt.G_netG in ("unet_vid", *B2B_VIDEO_BACKBONES)
 
             for step in sorted(fake_list_per_step.keys()):
                 fake_images = fake_list_per_step[step]

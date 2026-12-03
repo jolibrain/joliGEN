@@ -1,3 +1,4 @@
+B2B_VIDEO_BACKBONES = ("vit_vid", "ujit_vid")
 VALID_B2B_GLOBAL_CONTEXT_MODES = ("none", "adaln", "tokens", "both")
 
 

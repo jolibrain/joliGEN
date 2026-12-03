@@ -73,6 +73,7 @@ def load_model(
         train_json = json.load(jsonf)
     train_json["gpu_ids"] = str(device.index)
     opt = TrainOptions().parse_json(train_json)
+    opt.isTrain = False
     opt.jg_dir = jg_dir
     if opt.data_online_creation_mask_random_offset_A != [0.0]:
         warnings.warn(
@@ -86,12 +87,17 @@ def load_model(
         opt.alg_diffusion_cond_embed_dim = 256
         if (
             opt.alg_diffusion_cond_image_creation == "computed_sketch"
-            and opt.G_netG in ["unet_vid", "vit_vid"]
+            and opt.G_netG in ["unet_vid", "vit_vid", "ujit_vid"]
         ):
             opt.alg_diffusion_cond_embed = opt.alg_diffusion_cond_image_creation
 
     model = diffusion_networks.define_G(
-        opt=opt if getattr(opt, "G_vit_vid_ujit_detail", False) else None, **vars(opt)
+        opt=(
+            opt
+            if opt.G_netG == "ujit_vid" or getattr(opt, "G_vit_vid_ujit_detail", False)
+            else None
+        ),
+        **vars(opt),
     )
     model.eval()
 
@@ -791,6 +797,11 @@ def generate(
             precision_severity = torch.full(
                 (B,), 1.0 if bbox_in else 0.0, device=y_t.device
             )
+            if (
+                opt.alg_diffusion_cond_image_creation == "y_t"
+                and opt.alg_b2b_mask_as_channel
+            ):
+                cond_image = mask.to(dtype=y_t.dtype)
             out_tensor = model.restoration(
                 y_t,
                 cond_image,

@@ -18,6 +18,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from data import create_dataset
 from options.train_options import TrainOptions
+from util.b2b_context import B2B_VIDEO_BACKBONES
 
 LOGGER = logging.getLogger("gen_multi_dataset_b2b_config")
 RESUME_SCHEMA_VERSION = 1
@@ -883,7 +884,8 @@ def build_multi_dataset_config(dataset_roots, output_dir=None, args=None):
 def build_train_config(args, multi_dataset_config_path):
     netG = train_netG(args)
     emit_temporal_options = (
-        is_video_child_dataset_mode(child_dataset_mode(args)) or netG == "vit_vid"
+        is_video_child_dataset_mode(child_dataset_mode(args))
+        or netG in B2B_VIDEO_BACKBONES
     )
     train_config = {
         "name": args.name,
@@ -1263,7 +1265,7 @@ def parse_args():
     )
     parser.add_argument(
         "--G-netG",
-        choices=["vit_vid", "vit"],
+        choices=["vit", *B2B_VIDEO_BACKBONES],
         default=None,
         help=(
             "network type for train_config.json; defaults to vit_vid for video "

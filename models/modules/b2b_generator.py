@@ -135,6 +135,10 @@ class B2BGenerator(nn.Module):
         self.label_drop_prob = min(max(self.label_drop_prob, 0.0), 1.0)
 
     def load_state_dict(self, state_dict, strict=True, assign=False):
+        if getattr(self.opt, "G_netG", "") == "ujit_vid":
+            strict = True
+        elif "b2b_model.fine_position.weight" in state_dict:
+            raise RuntimeError("Checkpoint requires G_netG=ujit_vid")
         if getattr(self.b2b_model, "detail", None) is not None:
             strict = True
         elif any(key.startswith("b2b_model.detail.") for key in state_dict):

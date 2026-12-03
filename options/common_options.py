@@ -226,6 +226,7 @@ class CommonOptions(BaseOptions):
                 "img2img_turbo",
                 "unet_vid",
                 "vit_vid",
+                "ujit_vid",
                 "hat",
                 "vit",
             ],

@@ -273,6 +273,8 @@ def train_gpu(rank, world_size, opt, trainset, trainset_temporal):
         opt.train_epoch_count, opt.train_n_epochs + opt.train_n_epochs_decay + 1
     ):  # outer loop for different epochs; we save the model by <epoch_count>, <epoch_count>+<save_latest_freq>
         epoch_start_time = time.time()  # timer for entire epoch
+        if rank_0 and opt.train_record_epoch_cost and opt.use_cuda:
+            torch.cuda.reset_peak_memory_stats(model.device)
         iter_data_time = time.time()  # timer for data loading per iteration
         epoch_iter = 0  # the number of training iterations in current epoch, reset to 0 every epoch
         if rank_0:
@@ -505,6 +507,25 @@ def train_gpu(rank, world_size, opt, trainset, trainset_temporal):
 
                 model.export_networks("latest")
                 model.export_networks(epoch)
+
+        if rank_0 and opt.train_record_epoch_cost:
+            if opt.use_cuda:
+                torch.cuda.synchronize(model.device)
+            elapsed = time.time() - epoch_start_time
+            cost = {
+                "epoch": epoch,
+                "samples": epoch_iter,
+                "wall_seconds": elapsed,
+                "samples_per_second": epoch_iter / elapsed,
+                "gpu_hours": elapsed * len(opt.gpu_ids) / 3600 if opt.use_cuda else 0,
+                "rank0_peak_allocated_gib": (
+                    torch.cuda.max_memory_allocated(model.device) / 2**30
+                    if opt.use_cuda
+                    else None
+                ),
+            }
+            with open(os.path.join(model.save_dir, "epoch_cost.jsonl"), "a") as file:
+                file.write(json.dumps(cost) + "\n")
 
         if rank_0:
             print(
