@@ -101,6 +101,8 @@ Here are all the available options to call with `train.py`
 | --alg_b2b_convrefiner_source_ema | flag |  |  |
 | --alg_b2b_convrefiner_width | int | 64 |  |
 | --alg_b2b_denoise_timesteps | array | [50] | One or more denoising step counts to evaluate at inference (positive integers) |
+| --alg_b2b_dino_model | string | dinov2_vitb14_reg | Frozen DINO backbone used for DINO perceptual loss<br/><br/> **Values:** dinov2_vitb14_reg, dinov2_vitl14_reg, dinov3_vitl16 |
+| --alg_b2b_dino_resize_resolution | int | 224 | Resize resolution for DINO perceptual loss |
 | --alg_b2b_disable_inference_clipping | flag |  | Disable inference-time denominator clipping in v=(x_pred-x)/(1-t), i.e. use raw (1-t) at sampling. |
 | --alg_b2b_dists_mean | array | [0.485, 0.456, 0.406] | Mean normalization for DISTS |
 | --alg_b2b_dists_std | array | [0.229, 0.224, 0.225] | Std normalization for DISTS |
@@ -109,7 +111,7 @@ Here are all the available options to call with `train.py`
 | --alg_b2b_global_context_mode | string | none | Global context conditioning mode for JiTViD B2B. 'adaln' uses the legacy small-CNN AdaLN path, 'tokens' inserts global context ViT prefix tokens, and 'both' enables both paths.<br/><br/> **Values:** none, adaln, tokens, both |
 | --alg_b2b_global_context_size | int | 128 | Square input size for the masked full-frame B2B context encoder. |
 | --alg_b2b_lambda_mask | float | 0.01 | Weight of the joint instance-mask prediction loss. |
-| --alg_b2b_lambda_perceptual | float | 1.0 | Weight for perceptual loss |
+| --alg_b2b_lambda_perceptual | float | 1.0 | Weight for LPIPS, DISTS, and DINO perceptual losses |
 | --alg_b2b_lambda_ref_copy | float | 0.0 | Weight for an image-space copy loss on autoregressive B2B reference frames before mask projection. 0 disables it. |
 | --alg_b2b_lora | flag |  | Train B2B JiT/JiTViD with PEFT LoRA adapters while saving merged full checkpoints. |
 | --alg_b2b_lora_alpha | int | 16 | LoRA alpha scaling for B2B JiT/JiTViD finetuning. |
@@ -131,7 +133,7 @@ Here are all the available options to call with `train.py`
 | --alg_b2b_noise_scale | float | -1.0 | Noise scale for B2B. Use \<=0 for automatic JiT-like defaults (1.0 at \<=256px, else 2.0). |
 | --alg_b2b_object_ref_paths | array | [] | Static object reference image paths. Providing one or more paths enables object-reference token conditioning for vit_vid B2B. |
 | --alg_b2b_object_ref_size | int | 64 | Square padded input size for object-reference token conditioning. Must be divisible by the ViT patch size. |
-| --alg_b2b_perceptual_loss | array | [''] | Optional perceptual losses<br/><br/> **Values:** , LPIPS, DISTS |
+| --alg_b2b_perceptual_loss | array | [''] | Optional perceptual losses<br/><br/> **Values:** , LPIPS, DISTS, DINO |
 | --alg_b2b_ref_degrade_noise_std | float | 0.05 | Gaussian noise std for degraded autoregressive reference frames. |
 | --alg_b2b_ref_degrade_prob | float | 0.0 | Probability of adding Gaussian noise to selected autoregressive reference frames in the model input. |
 | --alg_b2b_reference_mask_precision_probs | array | [0.5, 0.5] | Sampling probabilities for exact and dilated masks on the teacher-forced autoregressive reference frame. |
