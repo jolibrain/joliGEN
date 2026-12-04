@@ -205,9 +205,9 @@ def train_gpu(rank, world_size, opt, trainset, trainset_temporal):
     if opt.output_display_env == "":
         opt.output_display_env = opt.name
 
-    visualizer = Visualizer(
-        opt
-    )  # create a visualizer that display/save images and plots
+    visualizer = (
+        Visualizer(opt) if (rank_0 or opt.train_continue) else None
+    )  # create a visualizer on rank 0 to avoid duplicate Visdom/log handles
 
     if opt.train_continue:
         opt.train_epoch_count = visualizer.load_data()
