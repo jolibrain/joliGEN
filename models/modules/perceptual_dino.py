@@ -23,7 +23,19 @@ class DINOEncoder(nn.Module):
             )
 
         repo_dir, model_name = SUPPORTED_DINO_MODELS[model]
-        self.model = torch.hub.load(repo_dir, model_name, trust_repo=True).eval()
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            rank = torch.distributed.get_rank()
+            if rank == 0:
+                loaded_model = torch.hub.load(repo_dir, model_name, trust_repo=True)
+            if torch.distributed.get_backend() == "nccl" and torch.cuda.is_available():
+                torch.distributed.barrier(device_ids=[torch.cuda.current_device()])
+            else:
+                torch.distributed.barrier()
+            if rank != 0:
+                loaded_model = torch.hub.load(repo_dir, model_name, trust_repo=True)
+        else:
+            loaded_model = torch.hub.load(repo_dir, model_name, trust_repo=True)
+        self.model = loaded_model.eval()
         for param in self.model.parameters():
             param.requires_grad = False
 

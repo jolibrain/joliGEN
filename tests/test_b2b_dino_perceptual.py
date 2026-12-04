@@ -96,3 +96,66 @@ def test_b2b_compute_perceptual_losses_includes_dino():
     assert lpips_loss.item() == 0.0
     assert dists_loss.item() == 0.0
     assert dino_loss.item() == pytest.approx(0.25)
+
+
+def test_dino_encoder_ddp_loads_rank0_before_barrier_and_uses_nccl_device_ids(
+    monkeypatch,
+):
+    from models.modules.perceptual_dino import DINOEncoder
+
+    for rank, expected_events in [
+        (0, [("load", "dinov2_vitb14_reg"), ("barrier", [2])]),
+        (1, [("barrier", [2]), ("load", "dinov2_vitb14_reg")]),
+    ]:
+        events = []
+
+        def fake_load(repo, name, trust_repo=True):
+            events.append(("load", name))
+            return FakeDINOBackbone()
+
+        def fake_barrier(device_ids=None):
+            events.append(("barrier", device_ids))
+
+        monkeypatch.setattr(torch.hub, "load", fake_load)
+        monkeypatch.setattr(torch.distributed, "is_available", lambda: True)
+        monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+        monkeypatch.setattr(torch.distributed, "get_rank", lambda: rank)
+        monkeypatch.setattr(torch.distributed, "get_backend", lambda: "nccl")
+        monkeypatch.setattr(torch.distributed, "barrier", fake_barrier)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        monkeypatch.setattr(torch.cuda, "current_device", lambda: 2)
+
+        encoder = DINOEncoder(model="dinov2_vitb14_reg")
+        assert isinstance(encoder.model, FakeDINOBackbone)
+        assert events == expected_events
+
+
+def test_dino_encoder_ddp_gloo_barrier_omits_device_ids(monkeypatch):
+    from models.modules.perceptual_dino import DINOEncoder
+
+    barrier_kwargs = []
+
+    def fake_barrier(*args, **kwargs):
+        barrier_kwargs.append((args, kwargs))
+
+    monkeypatch.setattr(torch.hub, "load", lambda *args, **kwargs: FakeDINOBackbone())
+    monkeypatch.setattr(torch.distributed, "is_available", lambda: True)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda: 0)
+    monkeypatch.setattr(torch.distributed, "get_backend", lambda: "gloo")
+    monkeypatch.setattr(torch.distributed, "barrier", fake_barrier)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    DINOEncoder(model="dinov2_vitb14_reg")
+    assert barrier_kwargs == [((), {})]
+
+
+def test_util_mkdir_is_race_safe(tmp_path):
+    from util import util
+
+    target = tmp_path / "web" / "images"
+    util.mkdir(str(target))
+    # Calling again when directory already exists must not raise FileExistsError
+    util.mkdir(str(target))
+    util.mkdirs([str(target), str(tmp_path / "web")])
+    assert target.is_dir()
