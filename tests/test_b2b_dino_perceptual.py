@@ -159,3 +159,16 @@ def test_util_mkdir_is_race_safe(tmp_path):
     util.mkdir(str(target))
     util.mkdirs([str(target), str(tmp_path / "web")])
     assert target.is_dir()
+
+
+def test_train_step_batch_size_stays_rank_consistent_under_ddp():
+    from train import get_step_batch_size
+
+    ddp_opt = SimpleNamespace(gpu_ids=[0, 1, 2], train_batch_size=4)
+    # Even if collate_fn dropped a sample on one rank (current_batch_size=3),
+    # DDP step batch size must stay identical across all ranks.
+    assert get_step_batch_size(ddp_opt, current_batch_size=4) == 12
+    assert get_step_batch_size(ddp_opt, current_batch_size=3) == 12
+
+    single_opt = SimpleNamespace(gpu_ids=[0], train_batch_size=4)
+    assert get_step_batch_size(single_opt, current_batch_size=3) == 3

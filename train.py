@@ -101,6 +101,21 @@ def signal_handler(sig, frame):
     dist.destroy_process_group()
 
 
+def get_step_batch_size(opt, current_batch_size):
+    """Return the global batch-size increment for iter counters.
+
+    Under multi-GPU DDP, collate_fn may drop an invalid sample on a single rank,
+    making current_batch_size differ across ranks. Using the configured
+    train_batch_size * world_size keeps opt.total_iters identical on all ranks
+    so conditional collectives (e.g. output_print_freq loss all_reduce) never
+    desync.
+    """
+    world_size = len(opt.gpu_ids)
+    if world_size > 1:
+        return opt.train_batch_size * world_size
+    return current_batch_size * world_size
+
+
 def get_train_load_suffix(opt):
     return (
         "iter_%d" % opt.train_load_iter if opt.train_load_iter > 0 else opt.train_epoch
@@ -206,11 +221,22 @@ def train_gpu(rank, world_size, opt, trainset, trainset_temporal):
         opt.output_display_env = opt.name
 
     visualizer = (
-        Visualizer(opt) if (rank_0 or opt.train_continue) else None
+        Visualizer(opt) if rank_0 else None
     )  # create a visualizer on rank 0 to avoid duplicate Visdom/log handles
 
     if opt.train_continue:
-        opt.train_epoch_count = visualizer.load_data()
+        if rank_0:
+            opt.train_epoch_count = visualizer.load_data()
+        if len(opt.gpu_ids) > 1:
+            epoch_tensor = torch.tensor(
+                [int(opt.train_epoch_count)],
+                dtype=torch.long,
+                device=(
+                    torch.device("cuda", opt.gpu_ids[rank]) if opt.use_cuda else "cpu"
+                ),
+            )
+            dist.broadcast(epoch_tensor, src=0)
+            opt.train_epoch_count = int(epoch_tensor.item())
         opt.total_iters = opt.train_epoch_count * trainset_size
     opt.optim = optim  # set optimizer
     model = create_model(opt, rank)  # create a model given opt.model and other options
@@ -308,7 +334,7 @@ def train_gpu(rank, world_size, opt, trainset, trainset_temporal):
             model.optimize_parameters()  # calculate loss functions, get gradients, update network weights
             t_comp = (time.time() - iter_start_time) / opt.train_batch_size
 
-            batch_size = model.get_current_batch_size() * len(opt.gpu_ids)
+            batch_size = get_step_batch_size(opt, model.get_current_batch_size())
             opt.total_iters += batch_size
             epoch_iter += batch_size
             if (
@@ -326,6 +352,18 @@ def train_gpu(rank, world_size, opt, trainset, trainset_temporal):
 
                 for name, value in losses.items():
                     if len(opt.gpu_ids) > 1:
+                        value = (
+                            value.detach().clone()
+                            if torch.is_tensor(value)
+                            else torch.tensor(
+                                float(value),
+                                device=(
+                                    torch.device("cuda", opt.gpu_ids[rank])
+                                    if opt.use_cuda
+                                    else "cpu"
+                                ),
+                            )
+                        )
                         torch.distributed.all_reduce(
                             value, op=torch.distributed.ReduceOp.SUM
                         )  # loss value is summed accross gpus
