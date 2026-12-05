@@ -775,9 +775,10 @@ def evaluate_b2b_sequences(
 
     manifest = json.loads(Path(sequence_manifest_path).read_text())
     dev = torch.device(device)
-    session, train_json, _ = pth_runner.load_pth_session(
+    session, _, resolved_cfg_path = pth_runner.load_pth_session(
         str(weights_path), str(train_config_path), dev, use_ema=use_ema
     )
+    train_json = json.loads(Path(resolved_cfg_path).read_text())
     crop_mode = (
         train_json.get("data", {})
         .get("online_creation", {})

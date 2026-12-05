@@ -239,12 +239,13 @@ def test_evaluate_b2b_sequences_reads_written_frame_indices(tmp_path, monkeypatc
         )
     )
 
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text(
+        json.dumps({"data": {"online_creation": {"crop_mode_A": "bbox_context"}}})
+    )
+
     def fake_load_pth_session(weights, cfg, dev, use_ema=False):
-        return (
-            object(),
-            {"data": {"online_creation": {"crop_mode_A": "bbox_context"}}},
-            {},
-        )
+        return object(), str(weights), str(cfg_file)
 
     rng = np.random.default_rng(123)
     base = rng.integers(40, 210, size=(64, 64, 3), dtype=np.uint8)
