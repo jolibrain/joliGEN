@@ -768,6 +768,8 @@ def evaluate_b2b_sequences(
           }
         ]
     """
+    from models.modules import b2b_generator as b2b_generator_module
+    from models.modules.vit import vit_vid as vit_vid_module
     from scripts import (
         b2b_onnx_denoiser_infer_autoregressive_progress_bbox as onnx_runner,
         b2b_pth_denoiser_infer_autoregressive_progress_bbox as pth_runner,
@@ -775,137 +777,145 @@ def evaluate_b2b_sequences(
 
     manifest = json.loads(Path(sequence_manifest_path).read_text())
     dev = torch.device(device)
-    session, _, resolved_cfg_path = pth_runner.load_pth_session(
-        str(weights_path), str(train_config_path), dev, use_ema=use_ema
-    )
-    train_json = json.loads(Path(resolved_cfg_path).read_text())
-    crop_mode = (
-        train_json.get("data", {})
-        .get("online_creation", {})
-        .get("crop_mode_A", "absolute")
-    )
-    use_pred_during = smartbrush_mode in ("use_pred_only", "apply_pred")
-    apply_pred = smartbrush_mode == "apply_pred"
-
-    per_seq = OrderedDict()
-    for entry in manifest:
-        seq_name = entry["name"]
-        pairs = onnx_runner.read_paths_file(entry["paths_file"])
-        start_idx = int(entry.get("start_index", 0))
-        num_frames = int(entry.get("num_frames", len(pairs) - start_idx))
-        selected_pairs = pairs[start_idx : start_idx + num_frames]
-        if len(selected_pairs) < 2:
-            continue
-        dataset_root = entry.get("dataset_root") or onnx_runner.resolve_dataset_root(
-            entry["paths_file"], None
+    saved_sdpa = vit_vid_module.scaled_dot_product_attention
+    saved_forward_sample = b2b_generator_module.B2BGenerator._forward_sample_restoration
+    try:
+        session, _, resolved_cfg_path = pth_runner.load_pth_session(
+            str(weights_path), str(train_config_path), dev, use_ema=use_ema
         )
-        seq_out_dir = (
-            Path(output_dir) / "sequences" / seq_name
-            if output_dir is not None
-            else Path("/tmp/b2b_eval_seq") / seq_name
+        train_json = json.loads(Path(resolved_cfg_path).read_text())
+        crop_mode = (
+            train_json.get("data", {})
+            .get("online_creation", {})
+            .get("crop_mode_A", "absolute")
         )
-        seq_out_dir.mkdir(parents=True, exist_ok=True)
+        use_pred_during = smartbrush_mode in ("use_pred_only", "apply_pred")
+        apply_pred = smartbrush_mode == "apply_pred"
 
-        written_indices = onnx_runner.run_sequence(
-            session=session,
-            pairs=selected_pairs,
-            dataset_root=dataset_root,
-            bbox_index=int(entry.get("bbox_index", 0)),
-            label=int(entry.get("label", 0)),
-            seed=seed,
-            train_json=train_json,
-            denoise_steps=int(steps),
-            autoregressive_reinject_patch=True,
-            fixed_temporal_init_noise=True,
-            object_refs=None,
-            temporal_frame_step=int(entry.get("temporal_frame_step", 1)),
-            mask_precision_mode=entry.get("mask_precision_mode"),
-            mask_precision_severity=entry.get("mask_precision_severity"),
-            source_crop_size=entry.get("source_crop_size"),
-            use_bbox_context_crop=(crop_mode == "bbox_context"),
-            no_mandatory_bbox=False,
-            output_dir=str(seq_out_dir),
-            debug_dump_dir=None,
-            apply_predicted_mask=apply_pred,
-            use_predicted_mask_during_denoising=use_pred_during,
-        )
-
-        gen_frames = []
-        region_masks = []
-        side_by_side = []
-        for frame_idx in written_indices:
-            prefix = f"{int(frame_idx):06d}"
-            gen_path = seq_out_dir / f"{prefix}_generated.png"
-            if not gen_path.is_file():
+        per_seq = OrderedDict()
+        for entry in manifest:
+            seq_name = entry["name"]
+            pairs = onnx_runner.read_paths_file(entry["paths_file"])
+            start_idx = int(entry.get("start_index", 0))
+            num_frames = int(entry.get("num_frames", len(pairs) - start_idx))
+            selected_pairs = pairs[start_idx : start_idx + num_frames]
+            if len(selected_pairs) < 2:
                 continue
-            gen_im = np.array(Image.open(gen_path).convert("RGB"))
-            bbox_path = seq_out_dir / f"{prefix}_orig_bbox.json"
-            h, w = gen_im.shape[:2]
-            if bbox_path.is_file():
-                bdata = json.loads(bbox_path.read_text())
-                if isinstance(bdata, dict):
+            dataset_root = entry.get(
+                "dataset_root"
+            ) or onnx_runner.resolve_dataset_root(entry["paths_file"], None)
+            seq_out_dir = (
+                Path(output_dir) / "sequences" / seq_name
+                if output_dir is not None
+                else Path("/tmp/b2b_eval_seq") / seq_name
+            )
+            seq_out_dir.mkdir(parents=True, exist_ok=True)
+
+            written_indices = onnx_runner.run_sequence(
+                session=session,
+                pairs=selected_pairs,
+                dataset_root=dataset_root,
+                bbox_index=int(entry.get("bbox_index", 0)),
+                label=int(entry.get("label", 0)),
+                seed=seed,
+                train_json=train_json,
+                denoise_steps=int(steps),
+                autoregressive_reinject_patch=True,
+                fixed_temporal_init_noise=True,
+                object_refs=None,
+                temporal_frame_step=int(entry.get("temporal_frame_step", 1)),
+                mask_precision_mode=entry.get("mask_precision_mode"),
+                mask_precision_severity=entry.get("mask_precision_severity"),
+                source_crop_size=entry.get("source_crop_size"),
+                use_bbox_context_crop=(crop_mode == "bbox_context"),
+                no_mandatory_bbox=False,
+                output_dir=str(seq_out_dir),
+                debug_dump_dir=None,
+                apply_predicted_mask=apply_pred,
+                use_predicted_mask_during_denoising=use_pred_during,
+            )
+
+            gen_frames = []
+            region_masks = []
+            side_by_side = []
+            for frame_idx in written_indices:
+                prefix = f"{int(frame_idx):06d}"
+                gen_path = seq_out_dir / f"{prefix}_generated.png"
+                if not gen_path.is_file():
+                    continue
+                gen_im = np.array(Image.open(gen_path).convert("RGB"))
+                bbox_path = seq_out_dir / f"{prefix}_orig_bbox.json"
+                h, w = gen_im.shape[:2]
+                if bbox_path.is_file():
+                    bdata = json.loads(bbox_path.read_text())
+                    if isinstance(bdata, dict):
+                        x0, y0, x1, y1 = (
+                            bdata.get("x0", bdata.get("xmin", 0)),
+                            bdata.get("y0", bdata.get("ymin", 0)),
+                            bdata.get("x1", bdata.get("xmax", w)),
+                            bdata.get("y1", bdata.get("ymax", h)),
+                        )
+                    else:
+                        x0, y0, x1, y1 = bdata[:4]
                     x0, y0, x1, y1 = (
-                        bdata.get("x0", bdata.get("xmin", 0)),
-                        bdata.get("y0", bdata.get("ymin", 0)),
-                        bdata.get("x1", bdata.get("xmax", w)),
-                        bdata.get("y1", bdata.get("ymax", h)),
+                        max(0, int(math.floor(x0))),
+                        max(0, int(math.floor(y0))),
+                        min(w, int(math.ceil(x1))),
+                        min(h, int(math.ceil(y1))),
                     )
                 else:
-                    x0, y0, x1, y1 = bdata[:4]
-                x0, y0, x1, y1 = (
-                    max(0, int(math.floor(x0))),
-                    max(0, int(math.floor(y0))),
-                    min(w, int(math.ceil(x1))),
-                    min(h, int(math.ceil(y1))),
-                )
-            else:
-                x0, y0, x1, y1 = 0, 0, w, h
+                    x0, y0, x1, y1 = 0, 0, w, h
 
-            gen_frames.append((gen_im, (x0, y0, x1, y1)))
-            if save_videos:
-                orig_path = seq_out_dir / f"{prefix}_orig.png"
-                if orig_path.is_file():
-                    src_im = np.array(Image.open(orig_path).convert("RGB"))
-                    if src_im.shape[:2] != (h, w):
-                        src_im = cv2.resize(src_im, (w, h))
-                    side_by_side.append(np.concatenate([src_im, gen_im], axis=1))
+                gen_frames.append((gen_im, (x0, y0, x1, y1)))
+                if save_videos:
+                    orig_path = seq_out_dir / f"{prefix}_orig.png"
+                    if orig_path.is_file():
+                        src_im = np.array(Image.open(orig_path).convert("RGB"))
+                        if src_im.shape[:2] != (h, w):
+                            src_im = cv2.resize(src_im, (w, h))
+                        side_by_side.append(np.concatenate([src_im, gen_im], axis=1))
 
-        if len(gen_frames) < 2:
-            continue
+            if len(gen_frames) < 2:
+                continue
 
-        # Build ONE union crop around all bboxes (+25% margin) so frames share identical coordinates
-        ux0 = min(b[0] for _, b in gen_frames)
-        uy0 = min(b[1] for _, b in gen_frames)
-        ux1 = max(b[2] for _, b in gen_frames)
-        uy1 = max(b[3] for _, b in gen_frames)
-        h_full, w_full = gen_frames[0][0].shape[:2]
-        pad_x = int(round(0.25 * max(ux1 - ux0, 32)))
-        pad_y = int(round(0.25 * max(uy1 - uy0, 32)))
-        cx0 = max(0, ux0 - pad_x)
-        cy0 = max(0, uy0 - pad_y)
-        cx1 = min(w_full, ux1 + pad_x)
-        cy1 = min(h_full, uy1 + pad_y)
+            # Build ONE union crop around all bboxes (+25% margin) so frames share identical coordinates
+            ux0 = min(b[0] for _, b in gen_frames)
+            uy0 = min(b[1] for _, b in gen_frames)
+            ux1 = max(b[2] for _, b in gen_frames)
+            uy1 = max(b[3] for _, b in gen_frames)
+            h_full, w_full = gen_frames[0][0].shape[:2]
+            pad_x = int(round(0.25 * max(ux1 - ux0, 32)))
+            pad_y = int(round(0.25 * max(uy1 - uy0, 32)))
+            cx0 = max(0, ux0 - pad_x)
+            cy0 = max(0, uy0 - pad_y)
+            cx1 = min(w_full, ux1 + pad_x)
+            cy1 = min(h_full, uy1 + pad_y)
 
-        cropped_frames = []
-        for frame_rgb, (x0, y0, x1, y1) in gen_frames:
-            crop = frame_rgb[cy0:cy1, cx0:cx1]
-            mask = np.zeros((cy1 - cy0, cx1 - cx0), dtype=np.float32)
-            mask[
-                max(0, y0 - cy0) : max(0, y1 - cy0),
-                max(0, x0 - cx0) : max(0, x1 - cx0),
-            ] = 1.0
-            cropped_frames.append(crop)
-            region_masks.append(mask)
+            cropped_frames = []
+            for frame_rgb, (x0, y0, x1, y1) in gen_frames:
+                crop = frame_rgb[cy0:cy1, cx0:cx1]
+                mask = np.zeros((cy1 - cy0, cx1 - cx0), dtype=np.float32)
+                mask[
+                    max(0, y0 - cy0) : max(0, y1 - cy0),
+                    max(0, x0 - cx0) : max(0, x1 - cx0),
+                ] = 1.0
+                cropped_frames.append(crop)
+                region_masks.append(mask)
 
-        per_seq[seq_name] = compute_sequence_temporal_metrics(
-            cropped_frames, region_masks=region_masks, lpips_fn=lpips_fn, device=dev
-        )
-        if save_videos and side_by_side and output_dir is not None:
-            write_rgb_video_mp4(
-                side_by_side,
-                Path(output_dir) / "videos" / f"{seq_name}_steps{steps}.mp4",
-                fps=float(entry.get("fps", 25.0)),
+            per_seq[seq_name] = compute_sequence_temporal_metrics(
+                cropped_frames, region_masks=region_masks, lpips_fn=lpips_fn, device=dev
             )
+            if save_videos and side_by_side and output_dir is not None:
+                write_rgb_video_mp4(
+                    side_by_side,
+                    Path(output_dir) / "videos" / f"{seq_name}_steps{steps}.mp4",
+                    fps=float(entry.get("fps", 25.0)),
+                )
+    finally:
+        vit_vid_module.scaled_dot_product_attention = saved_sdpa
+        b2b_generator_module.B2BGenerator._forward_sample_restoration = (
+            saved_forward_sample
+        )
 
     def _agg(field):
         vals = [d[field] for d in per_seq.values() if d.get(field) is not None]
@@ -1091,7 +1101,7 @@ class B2BVisdomReporter:
         def _series(vals):
             return ([None] + vals) if pad_first else vals
 
-        def _extract(summary, mode, step, metric):
+        def _extract(summary, mode, step, metric, require_valid_mask=True):
             if summary is None:
                 return None
             t1 = summary.get("tier1", {})
@@ -1100,6 +1110,15 @@ class B2BVisdomReporter:
                 return None
             step_dict = mode_dict.get(str(step))
             if not isinstance(step_dict, dict):
+                return None
+            # In SmartBrush predicted-mask modes, an empty warmup mask (< 0.05 IoU)
+            # projects source_image pixels back and creates trivial ~120 dB copies.
+            if (
+                require_valid_mask
+                and mode in ("use_pred_only", "apply_pred")
+                and step_dict.get("mask_IoU") is not None
+                and float(step_dict["mask_IoU"]) < 0.05
+            ):
                 return None
             return step_dict.get(metric)
 
@@ -1130,9 +1149,9 @@ class B2BVisdomReporter:
             b_map,
         )
 
-        # 2. Pixel fidelity (masked_PSNR, ref_copy_PSNR)
+        # 2. Pixel fidelity (masked_PSNR, full_PSNR)
         s_map, b_map = OrderedDict(), OrderedDict()
-        for metric in ("masked_PSNR", "ref_copy_PSNR"):
+        for metric in ("masked_PSNR", "full_PSNR"):
             for step in steps_list:
                 if ordered:
                     s_map[f"{metric} ({step}s)"] = _series(
@@ -1178,11 +1197,24 @@ class B2BVisdomReporter:
             for step in steps_list[:1]:
                 if ordered:
                     s_map[f"{metric} ({step}s)"] = _series(
-                        [_extract(s, primary_mode, step, metric) for s in ordered]
+                        [
+                            _extract(
+                                s,
+                                primary_mode,
+                                step,
+                                metric,
+                                require_valid_mask=False,
+                            )
+                            for s in ordered
+                        ]
                     )
                 if baseline_summary is not None:
                     b_map[f"{base_name} {metric} ({step}s)"] = _extract(
-                        baseline_summary, primary_mode, step, metric
+                        baseline_summary,
+                        primary_mode,
+                        step,
+                        metric,
+                        require_valid_mask=False,
                     )
         self._plot_group(
             "mask",

@@ -127,7 +127,7 @@ def test_visdom_reporter_and_leaderboard(tmp_path):
             self.images = []
 
         def line(self, Y, X, win, opts):
-            self.lines.append((win, X.shape, Y.shape, list(opts["legend"])))
+            self.lines.append((win, X.shape, Y.shape, list(opts["legend"]), Y.copy()))
 
         def image(self, img, win, opts):
             self.images.append((win, img.shape))
@@ -140,7 +140,8 @@ def test_visdom_reporter_and_leaderboard(tmp_path):
             "use_pred_only": {
                 "2": {
                     "masked_PSNR": 25.0,
-                    "ref_copy_PSNR": 35.0,
+                    "full_PSNR": 32.0,
+                    "ref_copy_PSNR": 120.0,
                     "LPIPS": 0.14,
                     "DISTS": 0.12,
                     "DINO": 0.18,
@@ -161,8 +162,32 @@ def test_visdom_reporter_and_leaderboard(tmp_path):
         "tier1": {
             "use_pred_only": {
                 "2": {
+                    "masked_PSNR": 120.0,
+                    "full_PSNR": 120.0,
+                    "ref_copy_PSNR": 120.0,
+                    "LPIPS": 0.0,
+                    "DISTS": 0.0,
+                    "DINO": 0.0,
+                    "HF_deficit_dB": 0.0,
+                    "HF_absolute_deficit_dB": 0.0,
+                    "mask_IoU": 0.0,
+                    "mask_Dice": 0.0,
+                    "mask_entropy": 0.92,
+                    "temporal_difference_MAE": 0.0,
+                }
+            }
+        },
+        "tier2": None,
+    }
+    ep10 = {
+        "run_name": "new_run",
+        "epoch": 10,
+        "tier1": {
+            "use_pred_only": {
+                "2": {
                     "masked_PSNR": 24.5,
-                    "ref_copy_PSNR": 36.0,
+                    "full_PSNR": 31.8,
+                    "ref_copy_PSNR": 120.0,
                     "LPIPS": 0.13,
                     "DISTS": 0.11,
                     "DINO": 0.15,
@@ -175,12 +200,9 @@ def test_visdom_reporter_and_leaderboard(tmp_path):
                 }
             }
         },
-        "tier2": None,
+        "tier2": {"E_warp": 0.009, "tLP": 0.03, "E_warp_drift_ratio": 1.01},
     }
-    ep10 = json.loads(json.dumps(ep5))
-    ep10["epoch"] = 10
-    ep10["tier2"] = {"E_warp": 0.009, "tLP": 0.03, "E_warp_drift_ratio": 1.01}
-    latest_snap = json.loads(json.dumps(ep5))
+    latest_snap = json.loads(json.dumps(ep10))
     latest_snap["epoch"] = "latest"
 
     fake_vis = FakeVis()
@@ -193,7 +215,7 @@ def test_visdom_reporter_and_leaderboard(tmp_path):
         steps_list=(2,),
         sample_strips=[strip],
     )
-    wins = {w for w, _, _, _ in fake_vis.lines}
+    wins = {w for w, _, _, _, _ in fake_vis.lines}
     assert wins == {
         "b2b_offline_eval_perceptual",
         "b2b_offline_eval_psnr",
@@ -202,8 +224,15 @@ def test_visdom_reporter_and_leaderboard(tmp_path):
         "b2b_offline_eval_temporal",
     }
     # Numeric epochs only once numeric checkpoints exist (no backwards x-axis jump)
-    for _, x_shape, _, _ in fake_vis.lines:
+    for win, x_shape, _, _, y_arr in fake_vis.lines:
         assert x_shape[0] == 2
+        if win == "b2b_offline_eval_psnr":
+            # Empty-mask ep5 (mask_IoU=0.0) should be NaN on PSNR, while ep10 is finite
+            assert np.isnan(y_arr[0, 0])
+            assert y_arr[1, 0] == pytest.approx(24.5)
+        if win == "b2b_offline_eval_mask":
+            # Mask panel still shows ep5 warmup IoU = 0.0
+            assert y_arr[0, 0] == pytest.approx(0.0)
     assert len(fake_vis.images) == 1
     assert fake_vis.images[0][1] == (3, 32, 128)
 
@@ -245,7 +274,21 @@ def test_evaluate_b2b_sequences_reads_written_frame_indices(tmp_path, monkeypatc
     )
 
     def fake_load_pth_session(weights, cfg, dev, use_ema=False):
+        from models.modules import b2b_generator as b2b_generator_module
+        from models.modules.vit import vit_vid as vit_vid_module
+
+        # Simulate b2b_export_onnx monkeypatching both globals during load
+        b2b_generator_module.B2BGenerator._forward_sample_restoration = (
+            lambda self, x, t, y_cond, mask, labels, y_known: x
+        )
+        vit_vid_module.scaled_dot_product_attention = lambda q, k, v, dropout_p=0.0: v
         return object(), str(weights), str(cfg_file)
+
+    from models.modules import b2b_generator as b2b_generator_module
+    from models.modules.vit import vit_vid as vit_vid_module
+
+    orig_forward_sample = b2b_generator_module.B2BGenerator._forward_sample_restoration
+    orig_sdpa = vit_vid_module.scaled_dot_product_attention
 
     rng = np.random.default_rng(123)
     base = rng.integers(40, 210, size=(64, 64, 3), dtype=np.uint8)
@@ -276,3 +319,8 @@ def test_evaluate_b2b_sequences_reads_written_frame_indices(tmp_path, monkeypatc
     assert res["num_sequences"] == 1
     assert res["E_warp"] == pytest.approx(0.0, abs=1e-4)
     assert (tmp_path / "out" / "videos" / "demo_seq_steps2.mp4").is_file()
+    assert (
+        b2b_generator_module.B2BGenerator._forward_sample_restoration
+        is orig_forward_sample
+    )
+    assert vit_vid_module.scaled_dot_product_attention is orig_sdpa

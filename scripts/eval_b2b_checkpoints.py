@@ -400,12 +400,25 @@ def main(argv=None):
                         f"drift={t2.get('E_warp_drift_ratio')} tLP={t2.get('tLP')}",
                         flush=True,
                     )
+                # Persist leaderboard and update Visdom immediately after each epoch
+                summaries = _load_existing_summaries(out_dir)
+                all_rows = ([baseline_summary] if baseline_summary else []) + summaries
+                write_leaderboard_csv(all_rows, out_dir / "leaderboard.csv")
+                if reporter is not None:
+                    reporter.publish(
+                        summaries,
+                        baseline_summary=baseline_summary,
+                        primary_mode=args.smartbrush_modes[0],
+                        steps_list=args.steps,
+                        sample_strips=latest_strips,
+                        sample_title=latest_title,
+                    )
 
         summaries = _load_existing_summaries(out_dir)
         all_rows = ([baseline_summary] if baseline_summary else []) + summaries
         write_leaderboard_csv(all_rows, out_dir / "leaderboard.csv")
 
-        if reporter is not None and (ran_any or not args.watch):
+        if reporter is not None and not ran_any and not args.watch:
             reporter.publish(
                 summaries,
                 baseline_summary=baseline_summary,
