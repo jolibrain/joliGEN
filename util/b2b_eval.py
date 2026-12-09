@@ -1071,23 +1071,30 @@ class B2BVisdomReporter:
         summaries,
         *,
         baseline_summary=None,
+        baseline_summaries=None,
         primary_mode="use_pred_only",
         steps_list=(2, 5),
         sample_strips=None,
         sample_title=None,
     ):
         """Redraw all offline evaluation charts in the target Visdom env."""
+        baselines = []
+        if baseline_summaries:
+            baselines.extend([b for b in baseline_summaries if b is not None])
+        if baseline_summary is not None and baseline_summary not in baselines:
+            baselines.append(baseline_summary)
+
         numeric = [s for s in summaries if str(s.get("epoch", "")).isdigit()]
         if numeric:
             ordered = sorted(numeric, key=lambda s: int(s["epoch"]))
         else:
             ordered = list(summaries)
-        if not ordered and baseline_summary is None:
+        if not ordered and not baselines:
             return
 
         if ordered:
             epochs = [self._epoch_x(s, i + 1) for i, s in enumerate(ordered)]
-            if len(epochs) == 1 and baseline_summary is not None:
+            if len(epochs) == 1 and baselines:
                 # Span [0, ep] so baseline renders as a clear horizontal reference line
                 epochs = [0.0, max(1.0, epochs[0])]
                 pad_first = True
@@ -1122,11 +1129,8 @@ class B2BVisdomReporter:
                 return None
             return step_dict.get(metric)
 
-        base_name = (
-            baseline_summary.get("baseline_label", "baseline")
-            if baseline_summary
-            else "baseline"
-        )
+        def _bname(bs, idx):
+            return bs.get("baseline_label") or bs.get("run_name") or f"baseline_{idx}"
 
         # 1. Perceptual metrics (LPIPS, DISTS, DINO)
         s_map, b_map = OrderedDict(), OrderedDict()
@@ -1136,9 +1140,9 @@ class B2BVisdomReporter:
                     s_map[f"{metric} ({step}s)"] = _series(
                         [_extract(s, primary_mode, step, metric) for s in ordered]
                     )
-                if baseline_summary is not None:
-                    b_map[f"{base_name} {metric} ({step}s)"] = _extract(
-                        baseline_summary, primary_mode, step, metric
+                for idx, bs in enumerate(baselines):
+                    b_map[f"{_bname(bs, idx)} {metric} ({step}s)"] = _extract(
+                        bs, primary_mode, step, metric
                     )
         self._plot_group(
             "perceptual",
@@ -1157,9 +1161,9 @@ class B2BVisdomReporter:
                     s_map[f"{metric} ({step}s)"] = _series(
                         [_extract(s, primary_mode, step, metric) for s in ordered]
                     )
-                if baseline_summary is not None:
-                    b_map[f"{base_name} {metric} ({step}s)"] = _extract(
-                        baseline_summary, primary_mode, step, metric
+                for idx, bs in enumerate(baselines):
+                    b_map[f"{_bname(bs, idx)} {metric} ({step}s)"] = _extract(
+                        bs, primary_mode, step, metric
                     )
         self._plot_group(
             "psnr",
@@ -1178,9 +1182,9 @@ class B2BVisdomReporter:
                     s_map[f"{metric} ({step}s)"] = _series(
                         [_extract(s, primary_mode, step, metric) for s in ordered]
                     )
-                if baseline_summary is not None:
-                    b_map[f"{base_name} {metric} ({step}s)"] = _extract(
-                        baseline_summary, primary_mode, step, metric
+                for idx, bs in enumerate(baselines):
+                    b_map[f"{_bname(bs, idx)} {metric} ({step}s)"] = _extract(
+                        bs, primary_mode, step, metric
                     )
         self._plot_group(
             "sharpness",
@@ -1208,9 +1212,9 @@ class B2BVisdomReporter:
                             for s in ordered
                         ]
                     )
-                if baseline_summary is not None:
-                    b_map[f"{base_name} {metric} ({step}s)"] = _extract(
-                        baseline_summary,
+                for idx, bs in enumerate(baselines):
+                    b_map[f"{_bname(bs, idx)} {metric} ({step}s)"] = _extract(
+                        bs,
                         primary_mode,
                         step,
                         metric,
@@ -1235,21 +1239,18 @@ class B2BVisdomReporter:
                         for s in ordered
                     ]
                 )
-            if baseline_summary is not None:
-                b_map[f"{base_name} temporal_MAE ({step}s)"] = _extract(
-                    baseline_summary, primary_mode, step, "temporal_difference_MAE"
+            for idx, bs in enumerate(baselines):
+                b_map[f"{_bname(bs, idx)} temporal_MAE ({step}s)"] = _extract(
+                    bs, primary_mode, step, "temporal_difference_MAE"
                 )
         for t2_key in ("E_warp", "tLP"):
             if ordered:
                 s_map[f"tier2_{t2_key}"] = _series(
                     [(s.get("tier2") or {}).get(t2_key) for s in ordered]
                 )
-            if baseline_summary is not None and isinstance(
-                baseline_summary.get("tier2"), dict
-            ):
-                b_map[f"{base_name} tier2_{t2_key}"] = baseline_summary["tier2"].get(
-                    t2_key
-                )
+            for idx, bs in enumerate(baselines):
+                if isinstance(bs.get("tier2"), dict):
+                    b_map[f"{_bname(bs, idx)} tier2_{t2_key}"] = bs["tier2"].get(t2_key)
         self._plot_group(
             "temporal",
             "Offline Eval: Temporal Consistency (lower better)",

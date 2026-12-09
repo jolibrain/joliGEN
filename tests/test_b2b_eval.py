@@ -205,12 +205,17 @@ def test_visdom_reporter_and_leaderboard(tmp_path):
     latest_snap = json.loads(json.dumps(ep10))
     latest_snap["epoch"] = "latest"
 
+    baseline2 = json.loads(json.dumps(baseline))
+    baseline2["run_name"] = "sb4"
+    baseline2["baseline_label"] = "sb4_latest"
+    baseline2["tier1"]["use_pred_only"]["2"]["masked_PSNR"] = 24.8
+
     fake_vis = FakeVis()
     reporter = B2BVisdomReporter(vis_client=fake_vis)
     strip = np.zeros((32, 128, 3), dtype=np.uint8)
     reporter.publish(
         [ep10, latest_snap, ep5],
-        baseline_summary=baseline,
+        baseline_summaries=[baseline, baseline2],
         primary_mode="use_pred_only",
         steps_list=(2,),
         sample_strips=[strip],
@@ -224,12 +229,14 @@ def test_visdom_reporter_and_leaderboard(tmp_path):
         "b2b_offline_eval_temporal",
     }
     # Numeric epochs only once numeric checkpoints exist (no backwards x-axis jump)
-    for win, x_shape, _, _, y_arr in fake_vis.lines:
+    for win, x_shape, _, legend, y_arr in fake_vis.lines:
         assert x_shape[0] == 2
         if win == "b2b_offline_eval_psnr":
             # Empty-mask ep5 (mask_IoU=0.0) should be NaN on PSNR, while ep10 is finite
             assert np.isnan(y_arr[0, 0])
             assert y_arr[1, 0] == pytest.approx(24.5)
+            assert any("ft3_ep600" in item for item in legend)
+            assert any("sb4_latest" in item for item in legend)
         if win == "b2b_offline_eval_mask":
             # Mask panel still shows ep5 warmup IoU = 0.0
             assert y_arr[0, 0] == pytest.approx(0.0)

@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 from collections import OrderedDict
 from datetime import datetime, timezone
+import gc
 import json
 from pathlib import Path
 import subprocess
@@ -186,6 +187,7 @@ def evaluate_one_epoch(
 
     # Free GPU memory cleanly between epochs
     del model
+    gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
@@ -282,8 +284,9 @@ def parse_args(argv=None):
     # Baseline + Visdom options
     parser.add_argument(
         "--baseline_json",
-        default="",
-        help="Optional summary.json from a baseline model to plot as horizontal Visdom reference lines",
+        nargs="*",
+        default=[],
+        help="One or more summary.json files from baseline models to plot as horizontal Visdom reference lines",
     )
     parser.add_argument(
         "--baseline_label",
@@ -308,9 +311,10 @@ def main(argv=None):
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    baseline_summary = None
-    if args.baseline_json and Path(args.baseline_json).is_file():
-        baseline_summary = json.loads(Path(args.baseline_json).read_text())
+    baseline_summaries = []
+    for bp in args.baseline_json or []:
+        if bp and Path(bp).is_file():
+            baseline_summaries.append(json.loads(Path(bp).read_text()))
 
     reporter = None
     if args.visdom_server and args.visdom_env:
@@ -402,12 +406,12 @@ def main(argv=None):
                     )
                 # Persist leaderboard and update Visdom immediately after each epoch
                 summaries = _load_existing_summaries(out_dir)
-                all_rows = ([baseline_summary] if baseline_summary else []) + summaries
+                all_rows = list(baseline_summaries) + summaries
                 write_leaderboard_csv(all_rows, out_dir / "leaderboard.csv")
                 if reporter is not None:
                     reporter.publish(
                         summaries,
-                        baseline_summary=baseline_summary,
+                        baseline_summaries=baseline_summaries,
                         primary_mode=args.smartbrush_modes[0],
                         steps_list=args.steps,
                         sample_strips=latest_strips,
@@ -415,13 +419,13 @@ def main(argv=None):
                     )
 
         summaries = _load_existing_summaries(out_dir)
-        all_rows = ([baseline_summary] if baseline_summary else []) + summaries
+        all_rows = list(baseline_summaries) + summaries
         write_leaderboard_csv(all_rows, out_dir / "leaderboard.csv")
 
         if reporter is not None and not ran_any and not args.watch:
             reporter.publish(
                 summaries,
-                baseline_summary=baseline_summary,
+                baseline_summaries=baseline_summaries,
                 primary_mode=args.smartbrush_modes[0],
                 steps_list=args.steps,
                 sample_strips=latest_strips,
@@ -446,11 +450,11 @@ def main(argv=None):
                 not published_initial
                 and not ran
                 and reporter is not None
-                and baseline_summary
+                and baseline_summaries
             ):
                 reporter.publish(
                     _load_existing_summaries(out_dir),
-                    baseline_summary=baseline_summary,
+                    baseline_summaries=baseline_summaries,
                     primary_mode=args.smartbrush_modes[0],
                     steps_list=args.steps,
                 )
