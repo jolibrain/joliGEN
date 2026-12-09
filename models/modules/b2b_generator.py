@@ -121,8 +121,10 @@ class B2BGenerator(nn.Module):
             else False
         )
         self.last_predicted_mask = None
+        self.last_mask_logits = None
         self.last_projection_mask = None
         self.last_applied_mask = None
+        self.last_raw_x = None
 
         self.denoise_timesteps = (
             getattr(opt, "alg_b2b_denoise_timesteps", 50) if opt else 50
@@ -705,6 +707,7 @@ class B2BGenerator(nn.Module):
                 predicted_mask, mask, mandatory_mask
             )
             self.last_predicted_mask = predicted_mask
+            self.last_mask_logits = mask_logits
             self.last_projection_mask = final_mask
             applied_mask = final_mask if self.apply_predicted_mask else mask
         else:
@@ -713,6 +716,7 @@ class B2BGenerator(nn.Module):
         self.last_applied_mask = applied_mask
         if clip_denoised:
             x = x.clamp(-1.0, 1.0)
+        self.last_raw_x = x.detach()
         if mask is not None:
             x = self._project_known_pixels(x, y_known, applied_mask)
 
